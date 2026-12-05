@@ -1,0 +1,537 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing preferences, couple pairing state, and PII.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "User email address from Firebase Auth."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "User chosen display name."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL or preset key."
+        },
+        "baseCurrency": {
+          "type": "string",
+          "enum": ["EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK", "INR", "SGD", "NZD"],
+          "description": "Primary ISO 4217 base currency."
+        },
+        "coupleCode": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Unique shareable alphanumeric couple invite code."
+        },
+        "activeCoupleId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Active couple workspace ID or null if solo."
+        },
+        "archivedCoupleIds": {
+          "type": "array",
+          "description": "List of archived couple workspace IDs (max 50)."
+        },
+        "sharePersonalTabWithPartner": {
+          "type": "boolean",
+          "description": "Whether the active partner has read-only access to this user's Personal tab."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "avatarUrl",
+        "baseCurrency",
+        "coupleCode",
+        "activeCoupleId",
+        "archivedCoupleIds",
+        "sharePersonalTabWithPartner",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoupleCode": {
+      "title": "CoupleCode",
+      "description": "Non-PII lookup record mapping an invite code to its owner for couple pairing.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this invite code."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the invite code owner."
+        },
+        "ownerAvatar": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional avatar URL of the invite code owner."
+        },
+        "baseCurrency": {
+          "type": "string",
+          "enum": ["EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK", "INR", "SGD", "NZD"],
+          "description": "Base currency preferred by the code owner."
+        },
+        "activeCoupleId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Couple ID if already paired, otherwise null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "ownerName",
+        "ownerAvatar",
+        "baseCurrency",
+        "activeCoupleId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Couple": {
+      "title": "Couple",
+      "description": "Shared workspace linking two partners with split defaults, privacy toggles, and read-only archive state.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Lifecycle state; archived is terminal and read-only."
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "The invite code redeemed to create this couple workspace."
+        },
+        "partner1Uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partner2Uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partnerUids": {
+          "type": "array",
+          "description": "Two-element list [partner1Uid, partner2Uid] for secure array-contains queries."
+        },
+        "partner1Name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "partner2Name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "partner1Avatar": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "partner2Avatar": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "partner1SharesPersonal": {
+          "type": "boolean"
+        },
+        "partner2SharesPersonal": {
+          "type": "boolean"
+        },
+        "baseCurrency": {
+          "type": "string",
+          "enum": ["EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK", "INR", "SGD", "NZD"]
+        },
+        "defaultSplitRatio": {
+          "type": "object",
+          "description": "Default custom split percentage ratio { partner1: number, partner2: number } summing to 100."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "archivedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "status",
+        "inviteCode",
+        "partner1Uid",
+        "partner2Uid",
+        "partnerUids",
+        "partner1Name",
+        "partner2Name",
+        "partner1Avatar",
+        "partner2Avatar",
+        "partner1SharesPersonal",
+        "partner2SharesPersonal",
+        "baseCurrency",
+        "defaultSplitRatio",
+        "createdAt",
+        "updatedAt",
+        "archivedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Personal or shared expense entry with locked FX conversion and custom split breakdown.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "shared"]
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sharedViewerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "coupleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "partnerUids": {
+          "type": "array",
+          "description": "Empty for personal scope; 2-element partner UID array for shared scope."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "paidByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "originalAmount": {
+          "type": "number"
+        },
+        "originalCurrency": {
+          "type": "string",
+          "enum": ["EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK", "INR", "SGD", "NZD"]
+        },
+        "exchangeRate": {
+          "type": "number"
+        },
+        "baseAmount": {
+          "type": "number"
+        },
+        "splitType": {
+          "type": "string",
+          "enum": ["equal", "percentage", "exact", "full_partner"]
+        },
+        "splits": {
+          "type": "object",
+          "description": "Map of partner UID to exact owed amount in baseCurrency."
+        },
+        "isSettled": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "statement_import"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scope",
+        "ownerUid",
+        "sharedViewerUid",
+        "coupleId",
+        "partnerUids",
+        "title",
+        "category",
+        "date",
+        "paidByUid",
+        "originalAmount",
+        "originalCurrency",
+        "exchangeRate",
+        "baseAmount",
+        "splitType",
+        "splits",
+        "isSettled",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Settlement": {
+      "title": "Settlement",
+      "description": "Reimbursement transfer recorded between partners in an active couple workspace.",
+      "type": "object",
+      "properties": {
+        "coupleId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partnerUids": {
+          "type": "array",
+          "description": "Two-element list of partner UIDs."
+        },
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "coupleId",
+        "partnerUids",
+        "fromUid",
+        "toUid",
+        "amount",
+        "date",
+        "note",
+        "createdAt"
+      ]
+    },
+    "Budget": {
+      "title": "Budget",
+      "description": "Monthly spending limit per category supporting reset or rollover behavior.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "shared"]
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sharedViewerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "partnerUids": {
+          "type": "array"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "monthlyLimit": {
+          "type": "number"
+        },
+        "rolloverMode": {
+          "type": "string",
+          "enum": ["reset", "rollover"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scope",
+        "ownerId",
+        "ownerUid",
+        "sharedViewerUid",
+        "partnerUids",
+        "category",
+        "monthlyLimit",
+        "rolloverMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavingsGoal": {
+      "title": "SavingsGoal",
+      "description": "Personal or shared savings goal with per-partner contribution log.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["personal", "shared"]
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sharedViewerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "partnerUids": {
+          "type": "array"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "targetAmount": {
+          "type": "number"
+        },
+        "currentAmount": {
+          "type": "number"
+        },
+        "targetDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "contributions": {
+          "type": "array",
+          "description": "Bounded list (max 100) of contribution objects { uid, amount, date, note }."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scope",
+        "ownerId",
+        "ownerUid",
+        "sharedViewerUid",
+        "partnerUids",
+        "title",
+        "targetAmount",
+        "currentAmount",
+        "targetDate",
+        "contributions",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile and PII, accessible strictly by the owning user."
+    },
+    "/coupleCodes/{code}": {
+      "schema": { "$ref": "#/entities/CoupleCode" },
+      "description": "Non-PII lookup table for invite codes enabling partner pairing without exposing emails."
+    },
+    "/couples/{coupleId}": {
+      "schema": { "$ref": "#/entities/Couple" },
+      "description": "Couple workspace linking partner1 and partner2; becomes immutable read-only once archived."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Personal and shared expenses with locked FX rates and split definitions."
+    },
+    "/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/Settlement" },
+      "description": "Settlement payments recorded between partners in a couple."
+    },
+    "/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/Budget" },
+      "description": "Monthly category budgets for personal or shared scopes."
+    },
+    "/savingsGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/SavingsGoal" },
+      "description": "Personal and shared savings goals with bounded contribution history."
+    }
+  }
+}

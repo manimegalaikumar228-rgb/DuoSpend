@@ -1,0 +1,603 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Global Hardened Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCurrency(code) {
+      return code is string && code in ['EUR', 'USD', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'SEK', 'NOK', 'DKK', 'INR', 'SGD', 'NZD'];
+    }
+
+    function isValidDateString(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNullableId(val) {
+      return val == null || isValidId(val);
+    }
+
+    function isPartnerUidsValid(uids) {
+      return uids is list
+        && uids.size() == 2
+        && isValidId(uids[0])
+        && isValidId(uids[1])
+        && uids[0] != uids[1];
+    }
+
+    // Master Gate helper for shared couple writes (NEVER used inside allow list)
+    function isActiveCouplePartner(coupleId) {
+      return isValidId(coupleId)
+        && exists(/databases/$(database)/documents/couples/$(coupleId))
+        && get(/databases/$(database)/documents/couples/$(coupleId)).data.status == 'active'
+        && request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerUids;
+    }
+
+    function matchesCouplePartners(coupleId, partnerUids) {
+      return isActiveCouplePartner(coupleId)
+        && partnerUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerUids;
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'avatarUrl', 'baseCurrency', 'coupleCode',
+          'activeCoupleId', 'archivedCoupleIds', 'sharePersonalTabWithPartner',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'avatarUrl', 'baseCurrency', 'coupleCode',
+          'activeCoupleId', 'archivedCoupleIds', 'sharePersonalTabWithPartner',
+          'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isNullableString(data.avatarUrl, 500)
+        && isValidCurrency(data.baseCurrency)
+        && data.coupleCode is string && data.coupleCode.size() >= 8 && data.coupleCode.size() <= 24 && data.coupleCode.matches('^[A-Z0-9]+$')
+        && isNullableId(data.activeCoupleId)
+        && data.archivedCoupleIds is list && data.archivedCoupleIds.size() <= 50
+        && (data.archivedCoupleIds.size() == 0 || isValidId(data.archivedCoupleIds[0]))
+        && data.sharePersonalTabWithPartner is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupleCode(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'ownerName', 'ownerAvatar', 'baseCurrency',
+          'activeCoupleId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'ownerAvatar', 'baseCurrency',
+          'activeCoupleId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
+        && isNullableString(data.ownerAvatar, 500)
+        && isValidCurrency(data.baseCurrency)
+        && isNullableId(data.activeCoupleId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCouple(data) {
+      return data.keys().hasAll([
+          'status', 'inviteCode', 'partner1Uid', 'partner2Uid', 'partnerUids',
+          'partner1Name', 'partner2Name', 'partner1Avatar', 'partner2Avatar',
+          'partner1SharesPersonal', 'partner2SharesPersonal',
+          'baseCurrency', 'defaultSplitRatio', 'createdAt', 'updatedAt', 'archivedAt'
+        ])
+        && data.keys().hasOnly([
+          'status', 'inviteCode', 'partner1Uid', 'partner2Uid', 'partnerUids',
+          'partner1Name', 'partner2Name', 'partner1Avatar', 'partner2Avatar',
+          'partner1SharesPersonal', 'partner2SharesPersonal',
+          'baseCurrency', 'defaultSplitRatio', 'createdAt', 'updatedAt', 'archivedAt'
+        ])
+        && data.status in ['active', 'archived']
+        && data.inviteCode is string && data.inviteCode.size() >= 8 && data.inviteCode.size() <= 24 && data.inviteCode.matches('^[A-Z0-9]+$')
+        && isValidId(data.partner1Uid)
+        && isValidId(data.partner2Uid)
+        && data.partner1Uid != data.partner2Uid
+        && isPartnerUidsValid(data.partnerUids)
+        && data.partnerUids[0] == data.partner1Uid
+        && data.partnerUids[1] == data.partner2Uid
+        && data.partner1Name is string && data.partner1Name.size() >= 1 && data.partner1Name.size() <= 60
+        && data.partner2Name is string && data.partner2Name.size() >= 1 && data.partner2Name.size() <= 60
+        && isNullableString(data.partner1Avatar, 500)
+        && isNullableString(data.partner2Avatar, 500)
+        && data.partner1SharesPersonal is bool
+        && data.partner2SharesPersonal is bool
+        && isValidCurrency(data.baseCurrency)
+        && data.defaultSplitRatio is map
+        && data.defaultSplitRatio.keys().hasAll(['partner1', 'partner2'])
+        && data.defaultSplitRatio.keys().hasOnly(['partner1', 'partner2'])
+        && data.defaultSplitRatio.partner1 is number && data.defaultSplitRatio.partner1 >= 0 && data.defaultSplitRatio.partner1 <= 100
+        && data.defaultSplitRatio.partner2 is number && data.defaultSplitRatio.partner2 >= 0 && data.defaultSplitRatio.partner2 <= 100
+        && (data.defaultSplitRatio.partner1 + data.defaultSplitRatio.partner2) == 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (data.archivedAt == null || data.archivedAt is timestamp);
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'scope', 'ownerUid', 'sharedViewerUid', 'coupleId', 'partnerUids',
+          'title', 'category', 'date', 'paidByUid',
+          'originalAmount', 'originalCurrency', 'exchangeRate', 'baseAmount',
+          'splitType', 'splits', 'isSettled', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'scope', 'ownerUid', 'sharedViewerUid', 'coupleId', 'partnerUids',
+          'title', 'category', 'date', 'paidByUid',
+          'originalAmount', 'originalCurrency', 'exchangeRate', 'baseAmount',
+          'splitType', 'splits', 'isSettled', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.scope in ['personal', 'shared']
+        && isValidId(data.ownerUid)
+        && isNullableId(data.sharedViewerUid)
+        && isNullableId(data.coupleId)
+        && data.partnerUids is list
+        && (
+          (data.scope == 'personal' && data.coupleId == null && data.partnerUids.size() == 0) ||
+          (data.scope == 'shared' && isValidId(data.coupleId) && isPartnerUidsValid(data.partnerUids) && data.sharedViewerUid == null)
+        )
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && isValidDateString(data.date)
+        && isValidId(data.paidByUid)
+        && data.originalAmount is number && data.originalAmount > 0 && data.originalAmount <= 100000000
+        && isValidCurrency(data.originalCurrency)
+        && data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 100000
+        && data.baseAmount is number && data.baseAmount > 0 && data.baseAmount <= 100000000
+        && data.splitType in ['equal', 'percentage', 'exact', 'full_partner']
+        && data.splits is map && data.splits.size() >= 1 && data.splits.size() <= 2
+        && data.isSettled is bool
+        && data.source in ['manual', 'statement_import']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettlement(data) {
+      return data.keys().hasAll([
+          'coupleId', 'partnerUids', 'fromUid', 'toUid', 'amount', 'date', 'note', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'coupleId', 'partnerUids', 'fromUid', 'toUid', 'amount', 'date', 'note', 'createdAt'
+        ])
+        && isValidId(data.coupleId)
+        && isPartnerUidsValid(data.partnerUids)
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.fromUid in data.partnerUids
+        && data.toUid in data.partnerUids
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && isValidDateString(data.date)
+        && data.note is string && data.note.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBudget(data) {
+      return data.keys().hasAll([
+          'scope', 'ownerId', 'ownerUid', 'sharedViewerUid', 'partnerUids',
+          'category', 'monthlyLimit', 'rolloverMode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'scope', 'ownerId', 'ownerUid', 'sharedViewerUid', 'partnerUids',
+          'category', 'monthlyLimit', 'rolloverMode', 'createdAt', 'updatedAt'
+        ])
+        && data.scope in ['personal', 'shared']
+        && isValidId(data.ownerId)
+        && isValidId(data.ownerUid)
+        && isNullableId(data.sharedViewerUid)
+        && data.partnerUids is list
+        && (
+          (data.scope == 'personal' && data.ownerId == data.ownerUid && data.partnerUids.size() == 0) ||
+          (data.scope == 'shared' && isPartnerUidsValid(data.partnerUids) && data.sharedViewerUid == null)
+        )
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.monthlyLimit is number && data.monthlyLimit > 0 && data.monthlyLimit <= 100000000
+        && data.rolloverMode in ['reset', 'rollover']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsGoal(data) {
+      return data.keys().hasAll([
+          'scope', 'ownerId', 'ownerUid', 'sharedViewerUid', 'partnerUids',
+          'title', 'targetAmount', 'currentAmount', 'targetDate', 'contributions',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'scope', 'ownerId', 'ownerUid', 'sharedViewerUid', 'partnerUids',
+          'title', 'targetAmount', 'currentAmount', 'targetDate', 'contributions',
+          'createdAt', 'updatedAt'
+        ])
+        && data.scope in ['personal', 'shared']
+        && isValidId(data.ownerId)
+        && isValidId(data.ownerUid)
+        && isNullableId(data.sharedViewerUid)
+        && data.partnerUids is list
+        && (
+          (data.scope == 'personal' && data.ownerId == data.ownerUid && data.partnerUids.size() == 0) ||
+          (data.scope == 'shared' && isPartnerUidsValid(data.partnerUids) && data.sharedViewerUid == null)
+        )
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.targetAmount is number && data.targetAmount > 0 && data.targetAmount <= 100000000
+        && data.currentAmount is number && data.currentAmount >= 0 && data.currentAmount <= 100000000
+        && (data.targetDate == null || isValidDateString(data.targetDate))
+        && data.contributions is list && data.contributions.size() <= 100
+        && (data.contributions.size() == 0 || data.contributions[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Users (Strict PII Isolation)
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().email == request.auth.token.email
+        && incoming().activeCoupleId == null
+        && incoming().archivedCoupleIds.size() == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Profile Preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'baseCurrency', 'sharePersonalTabWithPartner', 'updatedAt']) ||
+          // Action: Pair or Disconnect Couple State
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'archivedCoupleIds', 'sharePersonalTabWithPartner', 'coupleCode', 'updatedAt'])
+        );
+
+      allow delete: if isVerified()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && existing().activeCoupleId == null;
+    }
+
+    // 2. Couple Codes (Non-PII lookup by exact invite code)
+    match /coupleCodes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(code)
+        && isValidCoupleCode(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().activeCoupleId == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(code)
+        && isValidCoupleCode(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Owner updates display info or resets activeCoupleId after disconnect
+          (existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'ownerAvatar', 'baseCurrency', 'activeCoupleId', 'updatedAt'])) ||
+          // Action: Partner B claims unpaired code atomically with new couple creation
+          (existing().ownerUid != request.auth.uid
+            && existing().activeCoupleId == null
+            && isValidId(incoming().activeCoupleId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(code)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // 3. Couples (Shared workspace with Atomic Pairing & Terminal Archive Locking)
+    match /couples/{coupleId} {
+      allow get: if isSignedIn()
+        && isValidId(coupleId)
+        && request.auth.uid in existing().partnerUids;
+
+      allow list: if isSignedIn()
+        && request.auth.uid in existing().partnerUids;
+
+      allow create: if isVerified()
+        && isValidId(coupleId)
+        && isValidCouple(incoming())
+        && incoming().status == 'active'
+        && incoming().archivedAt == null
+        && incoming().partner2Uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        // Pillar 7 Atomicity Guarantee: must redeem a real, unpaired inviteCode owned by partner1Uid
+        && exists(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode))
+        && get(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode)).data.ownerUid == incoming().partner1Uid
+        && get(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode)).data.activeCoupleId == null
+        && getAfter(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode)).data.activeCoupleId == coupleId;
+
+      allow update: if isVerified()
+        && isValidId(coupleId)
+        && isValidCouple(incoming())
+        && existing().status == 'active'
+        && request.auth.uid in existing().partnerUids
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().partner1Uid == existing().partner1Uid
+        && incoming().partner2Uid == existing().partner2Uid
+        && incoming().partnerUids == existing().partnerUids
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update default split ratio or workspace currency
+          (incoming().status == 'active'
+            && incoming().archivedAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly(['defaultSplitRatio', 'baseCurrency', 'updatedAt'])) ||
+          // Action: Partner 1 updates their name/avatar/personal sharing toggle
+          (request.auth.uid == existing().partner1Uid
+            && incoming().status == 'active'
+            && incoming().archivedAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly(['partner1Name', 'partner1Avatar', 'partner1SharesPersonal', 'updatedAt'])) ||
+          // Action: Partner 2 updates their name/avatar/personal sharing toggle
+          (request.auth.uid == existing().partner2Uid
+            && incoming().status == 'active'
+            && incoming().archivedAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly(['partner2Name', 'partner2Avatar', 'partner2SharesPersonal', 'updatedAt'])) ||
+          // Action: Disconnect / Archive Couple (Terminal State)
+          (incoming().status == 'archived'
+            && incoming().archivedAt == request.time
+            && incoming().partner1SharesPersonal == false
+            && incoming().partner2SharesPersonal == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'archivedAt', 'partner1SharesPersonal', 'partner2SharesPersonal', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // 4. Expenses (Personal & Shared with Master Gate on Shared Writes)
+    match /expenses/{expenseId} {
+      allow get: if isSignedIn()
+        && isValidId(expenseId)
+        && (
+          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
+        );
+
+      allow list: if isSignedIn()
+        && (
+          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
+        );
+
+      allow create: if isVerified()
+        && isValidId(expenseId)
+        && isValidExpense(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().scope == 'personal' && incoming().paidByUid == request.auth.uid) ||
+          (incoming().scope == 'shared'
+            && matchesCouplePartners(incoming().coupleId, incoming().partnerUids)
+            && incoming().paidByUid in incoming().partnerUids)
+        );
+
+      allow update: if isVerified()
+        && isValidId(expenseId)
+        && isValidExpense(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Owner edits personal expense or updates personal tab viewer
+          (existing().scope == 'personal'
+            && incoming().scope == 'personal'
+            && existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'date', 'originalAmount', 'originalCurrency',
+              'exchangeRate', 'baseAmount', 'splits', 'sharedViewerUid', 'updatedAt'
+            ])) ||
+          // Action: Owner converts personal expense to shared expense in active couple
+          (existing().scope == 'personal'
+            && incoming().scope == 'shared'
+            && existing().ownerUid == request.auth.uid
+            && matchesCouplePartners(incoming().coupleId, incoming().partnerUids)
+            && incoming().paidByUid in incoming().partnerUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'scope', 'sharedViewerUid', 'coupleId', 'partnerUids', 'title', 'category',
+              'date', 'paidByUid', 'originalAmount', 'originalCurrency', 'exchangeRate',
+              'baseAmount', 'splitType', 'splits', 'isSettled', 'updatedAt'
+            ])) ||
+          // Action: Active couple partner edits shared expense
+          (existing().scope == 'shared'
+            && incoming().scope == 'shared'
+            && incoming().coupleId == existing().coupleId
+            && incoming().partnerUids == existing().partnerUids
+            && isActiveCouplePartner(existing().coupleId)
+            && incoming().paidByUid in existing().partnerUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'date', 'paidByUid', 'originalAmount', 'originalCurrency',
+              'exchangeRate', 'baseAmount', 'splitType', 'splits', 'isSettled', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(expenseId)
+        && (
+          (existing().scope == 'personal' && existing().ownerUid == request.auth.uid) ||
+          (existing().scope == 'shared' && isActiveCouplePartner(existing().coupleId))
+        );
+    }
+
+    // 5. Settlements (Immutable Audit Ledger for Active Couples)
+    match /settlements/{settlementId} {
+      allow get: if isSignedIn()
+        && isValidId(settlementId)
+        && request.auth.uid in existing().partnerUids;
+
+      allow list: if isSignedIn()
+        && request.auth.uid in existing().partnerUids;
+
+      allow create: if isVerified()
+        && isValidId(settlementId)
+        && isValidSettlement(incoming())
+        && incoming().createdAt == request.time
+        && matchesCouplePartners(incoming().coupleId, incoming().partnerUids);
+
+      allow update: if false;
+
+      allow delete: if isVerified()
+        && isValidId(settlementId)
+        && isActiveCouplePartner(existing().coupleId);
+    }
+
+    // 6. Budgets (Personal & Shared Monthly Category Budgets)
+    match /budgets/{budgetId} {
+      allow get: if isSignedIn()
+        && isValidId(budgetId)
+        && (
+          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
+        );
+
+      allow list: if isSignedIn()
+        && (
+          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
+        );
+
+      allow create: if isVerified()
+        && isValidId(budgetId)
+        && isValidBudget(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().scope == 'personal' && incoming().ownerId == request.auth.uid) ||
+          (incoming().scope == 'shared' && matchesCouplePartners(incoming().ownerId, incoming().partnerUids))
+        );
+
+      allow update: if isVerified()
+        && isValidId(budgetId)
+        && isValidBudget(incoming())
+        && incoming().scope == existing().scope
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().partnerUids == existing().partnerUids
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().scope == 'personal'
+            && existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'monthlyLimit', 'rolloverMode', 'sharedViewerUid', 'updatedAt'])) ||
+          (existing().scope == 'shared'
+            && isActiveCouplePartner(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'monthlyLimit', 'rolloverMode', 'updatedAt']))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(budgetId)
+        && (
+          (existing().scope == 'personal' && existing().ownerUid == request.auth.uid) ||
+          (existing().scope == 'shared' && isActiveCouplePartner(existing().ownerId))
+        );
+    }
+
+    // 7. Savings Goals (Personal & Shared Goals with Contribution Log)
+    match /savingsGoals/{goalId} {
+      allow get: if isSignedIn()
+        && isValidId(goalId)
+        && (
+          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
+        );
+
+      allow list: if isSignedIn()
+        && (
+          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
+        );
+
+      allow create: if isVerified()
+        && isValidId(goalId)
+        && isValidSavingsGoal(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().scope == 'personal' && incoming().ownerId == request.auth.uid) ||
+          (incoming().scope == 'shared' && matchesCouplePartners(incoming().ownerId, incoming().partnerUids))
+        );
+
+      allow update: if isVerified()
+        && isValidId(goalId)
+        && isValidSavingsGoal(incoming())
+        && incoming().scope == existing().scope
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().partnerUids == existing().partnerUids
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().scope == 'personal'
+            && existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'targetAmount', 'currentAmount', 'targetDate', 'contributions', 'sharedViewerUid', 'updatedAt'])) ||
+          (existing().scope == 'shared'
+            && isActiveCouplePartner(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'targetAmount', 'currentAmount', 'targetDate', 'contributions', 'updatedAt']))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(goalId)
+        && (
+          (existing().scope == 'personal' && existing().ownerUid == request.auth.uid) ||
+          (existing().scope == 'shared' && isActiveCouplePartner(existing().ownerId))
+        );
+    }
+  }
+}

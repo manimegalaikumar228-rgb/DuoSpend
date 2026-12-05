@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-blush-50: #FBF4F3;
+  --color-blush-100: #F7EAE8;
+  --color-blush-200: #EFE0DD;
+  --color-sage-50: #EFF4F8;
+  --color-sage-100: #E1EAF2;
+  --color-sage-200: #C6D8E8;
+  --color-sage-500: #5B88B3;
+  --color-sage-600: #4B77A1;
+  --color-sage-700: #3E6891;
+  --color-sage-900: #1B2836;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F7EAE8;
+    color: #1B2836;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #5B88B3;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.sage-gradient {
+  background: linear-gradient(135deg, #4B77A1 0%, #5B88B3 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

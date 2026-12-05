@@ -1,0 +1,6 @@
+{
+  "name": "DuoSpend",
+  "description": "Minimalist personal and couples finance tracker with custom expense splitting, locked FX rates, rollover budgets, savings goals, settlements, and AI bank statement parsing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
