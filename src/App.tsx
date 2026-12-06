@@ -164,13 +164,10 @@ function DuoSpendApp() {
       subscribeUserCouples(authUser.uid, setCouples),
       subscribePersonalExpenses(authUser.uid, setPersonalExpenses),
       subscribeSharedExpenses(authUser.uid, setSharedExpenses),
-      subscribePartnerPersonalExpenses(authUser.uid, setPartnerPersonalExpenses),
       subscribePersonalBudgets(authUser.uid, setPersonalBudgets),
       subscribeSharedBudgets(authUser.uid, setSharedBudgets),
-      subscribePartnerPersonalBudgets(authUser.uid, setPartnerPersonalBudgets),
       subscribePersonalGoals(authUser.uid, setPersonalGoals),
       subscribeSharedGoals(authUser.uid, setSharedGoals),
-      subscribePartnerPersonalGoals(authUser.uid, setPartnerPersonalGoals),
       subscribeSettlements(authUser.uid, setSettlements),
     ];
 
@@ -189,11 +186,18 @@ function DuoSpendApp() {
     [couples]
   );
 
-  // Sync user's activeCoupleId / archivedCoupleIds when partner pairs or disconnects in real-time
+  // Sync user's activeCoupleId / archivedCoupleIds and clear stale sharedViewerUid when disconnected
   useEffect(() => {
     if (!profile) return;
-    void syncUserCoupleState(profile, activeCouple, archivedCouples);
-  }, [profile, activeCouple, archivedCouples]);
+    void syncUserCoupleState(
+      profile,
+      activeCouple,
+      archivedCouples,
+      personalExpenses,
+      personalBudgets,
+      personalGoals
+    );
+  }, [profile, activeCouple, archivedCouples, personalExpenses, personalBudgets, personalGoals]);
 
   // Keep Solo Mode locked to Personal tab; default paired users nicely
   useEffect(() => {
@@ -215,6 +219,26 @@ function DuoSpendApp() {
         : activeCouple.partner1SharesPersonal,
     };
   }, [activeCouple, profile]);
+
+  // Only subscribe to partner's Personal ledger when actively paired AND partner enabled sharing
+  useEffect(() => {
+    if (!authUser || !emailVerified || !activeCouple || !partnerInfo?.sharesPersonalWithMe) {
+      setPartnerPersonalExpenses([]);
+      setPartnerPersonalBudgets([]);
+      setPartnerPersonalGoals([]);
+      return;
+    }
+
+    const unsubs = [
+      subscribePartnerPersonalExpenses(authUser.uid, partnerInfo.uid, setPartnerPersonalExpenses),
+      subscribePartnerPersonalBudgets(authUser.uid, partnerInfo.uid, setPartnerPersonalBudgets),
+      subscribePartnerPersonalGoals(authUser.uid, partnerInfo.uid, setPartnerPersonalGoals),
+    ];
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [authUser, emailVerified, activeCouple, partnerInfo?.uid, partnerInfo?.sharesPersonalWithMe]);
 
   useEffect(() => {
     if (!partnerInfo?.sharesPersonalWithMe && personalLedgerView === 'partner') {

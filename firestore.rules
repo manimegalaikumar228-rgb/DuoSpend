@@ -38,8 +38,16 @@ service cloud.firestore {
       return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
-    function isNullableString(val, maxLen) {
-      return val == null || (val is string && val.size() <= maxLen);
+    function isValidAvatarUrl(val) {
+      return val == null || (
+        val is string
+        && val.size() <= 500
+        && val.matches('^(preset:[a-z]+|https://.+)$')
+      );
+    }
+
+    function isValidMoney(val) {
+      return val is number && val >= 0 && val <= 100000000;
     }
 
     function isNullableId(val) {
@@ -67,6 +75,33 @@ service cloud.firestore {
         && partnerUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerUids;
     }
 
+    // Request-constant lookup verifying the viewer is STILL actively paired with
+    // the personal-record owner AND the owner still has personal sharing enabled.
+    // Prevents stale sharedViewerUid reads after couple disconnect/archive.
+    function getViewerActiveCoupleId() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.activeCoupleId;
+    }
+
+    function canViewPartnerInCouple(coupleId, ownerUid) {
+      return isValidId(coupleId)
+        && exists(/databases/$(database)/documents/couples/$(coupleId))
+        && get(/databases/$(database)/documents/couples/$(coupleId)).data.status == 'active'
+        && request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerUids
+        && ownerUid in get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerUids
+        && ownerUid != request.auth.uid
+        && (
+          (get(/databases/$(database)/documents/couples/$(coupleId)).data.partner1Uid == ownerUid
+            && get(/databases/$(database)/documents/couples/$(coupleId)).data.partner1SharesPersonal == true) ||
+          (get(/databases/$(database)/documents/couples/$(coupleId)).data.partner2Uid == ownerUid
+            && get(/databases/$(database)/documents/couples/$(coupleId)).data.partner2SharesPersonal == true)
+        );
+    }
+
+    function hasActiveSharedPersonalAccess(ownerUid) {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && canViewPartnerInCouple(getViewerActiveCoupleId(), ownerUid);
+    }
+
     // =========================================================================
     // Validation Blueprints (Anti-Update-Gap Helpers)
     // =========================================================================
@@ -83,7 +118,7 @@ service cloud.firestore {
         ])
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
-        && isNullableString(data.avatarUrl, 500)
+        && isValidAvatarUrl(data.avatarUrl)
         && isValidCurrency(data.baseCurrency)
         && data.coupleCode is string && data.coupleCode.size() >= 8 && data.coupleCode.size() <= 24 && data.coupleCode.matches('^[A-Z0-9]+$')
         && isNullableId(data.activeCoupleId)
@@ -105,7 +140,7 @@ service cloud.firestore {
         ])
         && isValidId(data.ownerUid)
         && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
-        && isNullableString(data.ownerAvatar, 500)
+        && isValidAvatarUrl(data.ownerAvatar)
         && isValidCurrency(data.baseCurrency)
         && isNullableId(data.activeCoupleId)
         && data.createdAt is timestamp
@@ -135,8 +170,8 @@ service cloud.firestore {
         && data.partnerUids[1] == data.partner2Uid
         && data.partner1Name is string && data.partner1Name.size() >= 1 && data.partner1Name.size() <= 60
         && data.partner2Name is string && data.partner2Name.size() >= 1 && data.partner2Name.size() <= 60
-        && isNullableString(data.partner1Avatar, 500)
-        && isNullableString(data.partner2Avatar, 500)
+        && isValidAvatarUrl(data.partner1Avatar)
+        && isValidAvatarUrl(data.partner2Avatar)
         && data.partner1SharesPersonal is bool
         && data.partner2SharesPersonal is bool
         && isValidCurrency(data.baseCurrency)
@@ -149,6 +184,23 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (data.archivedAt == null || data.archivedAt is timestamp);
+    }
+
+    function isValidExpenseSplits(data) {
+      return data.splits is map
+        && (
+          (data.scope == 'personal'
+            && data.splits.size() == 1
+            && data.splits.keys().hasAll([data.ownerUid])
+            && data.splits.keys().hasOnly([data.ownerUid])
+            && isValidMoney(data.splits[data.ownerUid])) ||
+          (data.scope == 'shared'
+            && data.splits.size() == 2
+            && data.splits.keys().hasAll(data.partnerUids)
+            && data.splits.keys().hasOnly(data.partnerUids)
+            && isValidMoney(data.splits[data.partnerUids[0]])
+            && isValidMoney(data.splits[data.partnerUids[1]]))
+        );
     }
 
     function isValidExpense(data) {
@@ -182,7 +234,7 @@ service cloud.firestore {
         && data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 100000
         && data.baseAmount is number && data.baseAmount > 0 && data.baseAmount <= 100000000
         && data.splitType in ['equal', 'percentage', 'exact', 'full_partner']
-        && data.splits is map && data.splits.size() >= 1 && data.splits.size() <= 2
+        && isValidExpenseSplits(data)
         && data.isSettled is bool
         && data.source in ['manual', 'statement_import']
         && data.createdAt is timestamp
@@ -234,6 +286,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidContribution(entry) {
+      return entry is map
+        && entry.keys().hasAll(['uid', 'amount', 'date', 'note'])
+        && entry.keys().hasOnly(['uid', 'amount', 'date', 'note'])
+        && isValidId(entry.uid)
+        && entry.amount is number && entry.amount >= -100000000 && entry.amount <= 100000000
+        && isValidDateString(entry.date)
+        && entry.note is string && entry.note.size() <= 120;
+    }
+
     function isValidSavingsGoal(data) {
       return data.keys().hasAll([
           'scope', 'ownerId', 'ownerUid', 'sharedViewerUid', 'partnerUids',
@@ -259,7 +321,10 @@ service cloud.firestore {
         && data.currentAmount is number && data.currentAmount >= 0 && data.currentAmount <= 100000000
         && (data.targetDate == null || isValidDateString(data.targetDate))
         && data.contributions is list && data.contributions.size() <= 100
-        && (data.contributions.size() == 0 || data.contributions[0] is map)
+        && (data.contributions.size() == 0 || (
+          isValidContribution(data.contributions[0])
+          && isValidContribution(data.contributions[data.contributions.size() - 1])
+        ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -268,9 +333,9 @@ service cloud.firestore {
     // Collection Rules
     // =========================================================================
 
-    // 1. Users (Strict PII Isolation)
+    // 1. Users (Strict PII Isolation & Validated Active Couple State Transitions)
     match /users/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow get: if isVerified() && isValidId(uid) && request.auth.uid == uid;
       allow list: if false;
 
       allow create: if isVerified()
@@ -293,8 +358,20 @@ service cloud.firestore {
         && (
           // Action: Update Profile Preferences
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'baseCurrency', 'sharePersonalTabWithPartner', 'updatedAt']) ||
-          // Action: Pair or Disconnect Couple State
-          incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'archivedCoupleIds', 'sharePersonalTabWithPartner', 'coupleCode', 'updatedAt'])
+          // Action: Pair or Disconnect Couple State (validates real couple state transition)
+          (incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'archivedCoupleIds', 'sharePersonalTabWithPartner', 'coupleCode', 'updatedAt'])
+            && (
+              incoming().activeCoupleId == existing().activeCoupleId ||
+              (incoming().activeCoupleId == null
+                && isValidId(existing().activeCoupleId)
+                && (!exists(/databases/$(database)/documents/couples/$(existing().activeCoupleId))
+                  || getAfter(/databases/$(database)/documents/couples/$(existing().activeCoupleId)).data.status == 'archived')) ||
+              (existing().activeCoupleId == null
+                && isValidId(incoming().activeCoupleId)
+                && existsAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId))
+                && getAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)).data.status == 'active'
+                && request.auth.uid in getAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)).data.partnerUids)
+            ))
         );
 
       allow delete: if isVerified()
@@ -303,9 +380,9 @@ service cloud.firestore {
         && existing().activeCoupleId == null;
     }
 
-    // 2. Couple Codes (Non-PII lookup by exact invite code)
+    // 2. Couple Codes (Non-PII lookup by exact invite code, verified accounts only)
     match /coupleCodes/{code} {
-      allow get: if isSignedIn() && isValidId(code);
+      allow get: if isVerified() && isValidId(code);
       allow list: if false;
 
       allow create: if isVerified()
@@ -326,12 +403,17 @@ service cloud.firestore {
           // Action: Owner updates display info or resets activeCoupleId after disconnect
           (existing().ownerUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'ownerAvatar', 'baseCurrency', 'activeCoupleId', 'updatedAt'])) ||
-          // Action: Partner B claims unpaired code atomically with new couple creation
+          // Action: Partner B claims unpaired code atomically with brand-new couple creation
           (existing().ownerUid != request.auth.uid
             && existing().activeCoupleId == null
             && isValidId(incoming().activeCoupleId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['activeCoupleId', 'updatedAt'])
-            && existsAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)))
+            && !exists(/databases/$(database)/documents/couples/$(incoming().activeCoupleId))
+            && existsAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId))
+            && getAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)).data.inviteCode == code
+            && getAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)).data.partner1Uid == existing().ownerUid
+            && getAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)).data.partner2Uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/couples/$(incoming().activeCoupleId)).data.status == 'active')
         );
 
       allow delete: if isVerified()
@@ -341,11 +423,11 @@ service cloud.firestore {
 
     // 3. Couples (Shared workspace with Atomic Pairing & Terminal Archive Locking)
     match /couples/{coupleId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(coupleId)
         && request.auth.uid in existing().partnerUids;
 
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && request.auth.uid in existing().partnerUids;
 
       allow create: if isVerified()
@@ -356,7 +438,10 @@ service cloud.firestore {
         && incoming().partner2Uid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        // Pillar 7 Atomicity Guarantee: must redeem a real, unpaired inviteCode owned by partner1Uid
+        // Pillar 7 Atomicity Guarantee: Partner 2 must be solo and redeem a real, unpaired inviteCode owned by partner1Uid
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.activeCoupleId == null
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.activeCoupleId == coupleId
         && exists(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode))
         && get(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode)).data.ownerUid == incoming().partner1Uid
         && get(/databases/$(database)/documents/coupleCodes/$(incoming().inviteCode)).data.activeCoupleId == null
@@ -399,18 +484,24 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 4. Expenses (Personal & Shared with Master Gate on Shared Writes)
+    // 4. Expenses (Personal & Shared with Master Gate on Shared Writes & Active-Couple Check on Partner Personal Reads)
     match /expenses/{expenseId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(expenseId)
         && (
-          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'personal' && (
+            existing().ownerUid == request.auth.uid ||
+            (existing().sharedViewerUid == request.auth.uid && hasActiveSharedPersonalAccess(existing().ownerUid))
+          )) ||
           (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
         );
 
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && (
-          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'personal' && (
+            existing().ownerUid == request.auth.uid ||
+            (existing().sharedViewerUid == request.auth.uid && hasActiveSharedPersonalAccess(existing().ownerUid))
+          )) ||
           (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
         );
 
@@ -476,11 +567,11 @@ service cloud.firestore {
 
     // 5. Settlements (Immutable Audit Ledger for Active Couples)
     match /settlements/{settlementId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(settlementId)
         && request.auth.uid in existing().partnerUids;
 
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && request.auth.uid in existing().partnerUids;
 
       allow create: if isVerified()
@@ -498,16 +589,22 @@ service cloud.firestore {
 
     // 6. Budgets (Personal & Shared Monthly Category Budgets)
     match /budgets/{budgetId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(budgetId)
         && (
-          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'personal' && (
+            existing().ownerUid == request.auth.uid ||
+            (existing().sharedViewerUid == request.auth.uid && hasActiveSharedPersonalAccess(existing().ownerUid))
+          )) ||
           (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
         );
 
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && (
-          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'personal' && (
+            existing().ownerUid == request.auth.uid ||
+            (existing().sharedViewerUid == request.auth.uid && hasActiveSharedPersonalAccess(existing().ownerUid))
+          )) ||
           (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
         );
 
@@ -550,16 +647,22 @@ service cloud.firestore {
 
     // 7. Savings Goals (Personal & Shared Goals with Contribution Log)
     match /savingsGoals/{goalId} {
-      allow get: if isSignedIn()
+      allow get: if isVerified()
         && isValidId(goalId)
         && (
-          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'personal' && (
+            existing().ownerUid == request.auth.uid ||
+            (existing().sharedViewerUid == request.auth.uid && hasActiveSharedPersonalAccess(existing().ownerUid))
+          )) ||
           (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
         );
 
-      allow list: if isSignedIn()
+      allow list: if isVerified()
         && (
-          (existing().scope == 'personal' && (existing().ownerUid == request.auth.uid || existing().sharedViewerUid == request.auth.uid)) ||
+          (existing().scope == 'personal' && (
+            existing().ownerUid == request.auth.uid ||
+            (existing().sharedViewerUid == request.auth.uid && hasActiveSharedPersonalAccess(existing().ownerUid))
+          )) ||
           (existing().scope == 'shared' && request.auth.uid in existing().partnerUids)
         );
 

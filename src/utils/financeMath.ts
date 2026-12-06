@@ -315,9 +315,20 @@ export function downloadMonthlyCsv(params: {
   const nameFor = (uid: string) =>
     uid === couple.partner1Uid ? couple.partner1Name : uid === couple.partner2Uid ? couple.partner2Name : uid;
 
+  const sanitizeFileSegment = (segment: string) =>
+    segment.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'Export';
+
   const escapeCsv = (value: string | number | boolean) => {
-    const str = String(value);
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    let str = String(value);
+    // Neutralize spreadsheet formula triggers (=, +, -, @, tab, CR) unless plain numeric value
+    if (
+      typeof value === 'string' &&
+      /^[=+\-@\t\r]/.test(str) &&
+      !/^-?\d+(\.\d+)?$/.test(str)
+    ) {
+      str = `'${str}`;
+    }
+    if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
@@ -373,7 +384,7 @@ export function downloadMonthlyCsv(params: {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `DuoSpend_${couple.partner1Name}_${couple.partner2Name}_${monthKey}.csv`;
+  link.download = `DuoSpend_${sanitizeFileSegment(couple.partner1Name)}_${sanitizeFileSegment(couple.partner2Name)}_${sanitizeFileSegment(monthKey)}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -532,5 +543,6 @@ export function downloadMonthlyPdf(params: {
     });
   }
 
-  docPdf.save(`DuoSpend_Statement_${monthKey}.pdf`);
+  const safeMonth = monthKey.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 20) || 'Statement';
+  docPdf.save(`DuoSpend_Statement_${safeMonth}.pdf`);
 }

@@ -65,7 +65,7 @@ export function UserAvatar({
     );
   }
 
-  if (avatarUrl && /^https?:\/\//.test(avatarUrl)) {
+  if (avatarUrl && /^https:\/\//.test(avatarUrl)) {
     return (
       <img
         src={avatarUrl}
@@ -194,8 +194,14 @@ export function SignInScreen() {
       await sendPasswordResetEmail(auth, trimmedEmail);
       setResetSent(true);
     } catch (err) {
-      const msg = mapFirebaseAuthError(err);
-      if (msg) setError(msg);
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/user-not-found') {
+        // Return neutral confirmation to prevent account email enumeration
+        setResetSent(true);
+      } else {
+        const msg = mapFirebaseAuthError(err);
+        if (msg) setError(msg);
+      }
     } finally {
       setLoading(false);
     }

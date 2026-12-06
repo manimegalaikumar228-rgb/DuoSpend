@@ -53,6 +53,27 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   }
 }
 
+function sanitizeAvatarUrl(avatarUrl: string | null | undefined): string | null {
+  if (!avatarUrl) return null;
+  const trimmed = avatarUrl.trim().slice(0, 500);
+  if (/^preset:[a-z]+$/.test(trimmed)) return trimmed;
+  if (/^https:\/\/.+/.test(trimmed)) return trimmed;
+  return null;
+}
+
+async function commitChunkedOps(
+  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>
+): Promise<void> {
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+      op(batch);
+    }
+    await batch.commit();
+  }
+}
+
 export async function createUserProfile(params: {
   user: User;
   displayName: string;
@@ -61,7 +82,7 @@ export async function createUserProfile(params: {
 }): Promise<UserProfile> {
   const { user, displayName, avatarUrl, baseCurrency } = params;
   const cleanName = displayName.trim().slice(0, 60) || 'Member';
-  const cleanAvatar = avatarUrl ? avatarUrl.slice(0, 500) : null;
+  const cleanAvatar = sanitizeAvatarUrl(avatarUrl);
   const email = user.email || '';
   const coupleCode = generateCoupleCode();
 
@@ -120,7 +141,7 @@ export async function updateUserProfile(params: {
 }): Promise<void> {
   const { profile, activeCouple, displayName, avatarUrl, baseCurrency } = params;
   const cleanName = displayName.trim().slice(0, 60) || profile.displayName;
-  const cleanAvatar = avatarUrl ? avatarUrl.slice(0, 500) : null;
+  const cleanAvatar = sanitizeAvatarUrl(avatarUrl);
   const path = `users/${profile.uid}`;
 
   try {
@@ -203,7 +224,10 @@ export function subscribeUserCouples(
 export async function syncUserCoupleState(
   profile: UserProfile,
   activeCouple: CoupleWorkspace | null,
-  archivedCouples: CoupleWorkspace[]
+  archivedCouples: CoupleWorkspace[],
+  personalExpenses: ExpenseItem[] = [],
+  personalBudgets: BudgetItem[] = [],
+  personalGoals: SavingsGoalItem[] = []
 ): Promise<void> {
   const expectedActiveId = activeCouple ? activeCouple.id : null;
   const archivedIds = Array.from(
@@ -216,24 +240,73 @@ export async function syncUserCoupleState(
 
   const activeChanged = profile.activeCoupleId !== expectedActiveId;
 
-  if (!activeChanged && !archivedChanged) return;
+  const staleExpenses =
+    expectedActiveId === null
+      ? personalExpenses.filter((e) => e.ownerUid === profile.uid && e.sharedViewerUid !== null)
+      : [];
+  const staleBudgets =
+    expectedActiveId === null
+      ? personalBudgets.filter((b) => b.ownerUid === profile.uid && b.sharedViewerUid !== null)
+      : [];
+  const staleGoals =
+    expectedActiveId === null
+      ? personalGoals.filter((g) => g.ownerUid === profile.uid && g.sharedViewerUid !== null)
+      : [];
+
+  const hasStaleSharing =
+    staleExpenses.length > 0 || staleBudgets.length > 0 || staleGoals.length > 0;
+
+  if (!activeChanged && !archivedChanged && !hasStaleSharing) return;
 
   const path = `users/${profile.uid}`;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', profile.uid), {
-      activeCoupleId: expectedActiveId,
-      archivedCoupleIds: archivedIds,
-      ...(expectedActiveId === null ? { sharePersonalTabWithPartner: false } : {}),
-      updatedAt: serverTimestamp(),
-    });
-    if (expectedActiveId === null) {
-      batch.update(doc(db, 'coupleCodes', profile.coupleCode), {
-        activeCoupleId: null,
-        updatedAt: serverTimestamp(),
-      });
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    if (activeChanged || archivedChanged) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'users', profile.uid), {
+          activeCoupleId: expectedActiveId,
+          archivedCoupleIds: archivedIds,
+          ...(expectedActiveId === null ? { sharePersonalTabWithPartner: false } : {}),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      if (expectedActiveId === null) {
+        ops.push((batch) =>
+          batch.update(doc(db, 'coupleCodes', profile.coupleCode), {
+            activeCoupleId: null,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
     }
-    await batch.commit();
+
+    // Revoke any stale sharedViewerUid on personal documents after partner-initiated disconnect
+    for (const exp of staleExpenses) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'expenses', exp.id), {
+          sharedViewerUid: null,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    for (const b of staleBudgets) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'budgets', b.id), {
+          sharedViewerUid: null,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    for (const g of staleGoals) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'savingsGoals', g.id), {
+          sharedViewerUid: null,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    await commitChunkedOps(ops);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -368,43 +441,52 @@ export async function toggleSharePersonalTab(params: {
   const nextViewer = enabled ? partnerUid : null;
 
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', profile.uid), {
-      sharePersonalTabWithPartner: enabled,
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'couples', activeCouple.id), {
-      ...(isP1 ? { partner1SharesPersonal: enabled } : { partner2SharesPersonal: enabled }),
-      updatedAt: serverTimestamp(),
-    });
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+      (batch) =>
+        batch.update(doc(db, 'users', profile.uid), {
+          sharePersonalTabWithPartner: enabled,
+          updatedAt: serverTimestamp(),
+        }),
+      (batch) =>
+        batch.update(doc(db, 'couples', activeCouple.id), {
+          ...(isP1 ? { partner1SharesPersonal: enabled } : { partner2SharesPersonal: enabled }),
+          updatedAt: serverTimestamp(),
+        }),
+    ];
 
-    // Propagate sharedViewerUid to personal items (keeps allow list free of get() calls)
+    // Propagate sharedViewerUid to personal items (chunked for >450 docs)
     for (const exp of personalExpenses) {
       if (exp.ownerUid === profile.uid && exp.scope === 'personal') {
-        batch.update(doc(db, 'expenses', exp.id), {
-          sharedViewerUid: nextViewer,
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((batch) =>
+          batch.update(doc(db, 'expenses', exp.id), {
+            sharedViewerUid: nextViewer,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
     for (const b of personalBudgets) {
       if (b.ownerUid === profile.uid && b.scope === 'personal') {
-        batch.update(doc(db, 'budgets', b.id), {
-          sharedViewerUid: nextViewer,
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((batch) =>
+          batch.update(doc(db, 'budgets', b.id), {
+            sharedViewerUid: nextViewer,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
     for (const g of personalGoals) {
       if (g.ownerUid === profile.uid && g.scope === 'personal') {
-        batch.update(doc(db, 'savingsGoals', g.id), {
-          sharedViewerUid: nextViewer,
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((batch) =>
+          batch.update(doc(db, 'savingsGoals', g.id), {
+            sharedViewerUid: nextViewer,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
 
-    await batch.commit();
+    await commitChunkedOps(ops);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `couples/${activeCouple.id}`);
   }
@@ -421,54 +503,63 @@ export async function disconnectCouple(params: {
   const nextArchived = Array.from(new Set([...profile.archivedCoupleIds, activeCouple.id])).slice(0, 50);
 
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'couples', activeCouple.id), {
-      status: 'archived',
-      archivedAt: serverTimestamp(),
-      partner1SharesPersonal: false,
-      partner2SharesPersonal: false,
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.update(doc(db, 'users', profile.uid), {
-      activeCoupleId: null,
-      archivedCoupleIds: nextArchived,
-      sharePersonalTabWithPartner: false,
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.update(doc(db, 'coupleCodes', profile.coupleCode), {
-      activeCoupleId: null,
-      updatedAt: serverTimestamp(),
-    });
+    // Keep couple archive + user activeCoupleId + coupleCode reset in the FIRST atomic batch
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+      (batch) =>
+        batch.update(doc(db, 'couples', activeCouple.id), {
+          status: 'archived',
+          archivedAt: serverTimestamp(),
+          partner1SharesPersonal: false,
+          partner2SharesPersonal: false,
+          updatedAt: serverTimestamp(),
+        }),
+      (batch) =>
+        batch.update(doc(db, 'users', profile.uid), {
+          activeCoupleId: null,
+          archivedCoupleIds: nextArchived,
+          sharePersonalTabWithPartner: false,
+          updatedAt: serverTimestamp(),
+        }),
+      (batch) =>
+        batch.update(doc(db, 'coupleCodes', profile.coupleCode), {
+          activeCoupleId: null,
+          updatedAt: serverTimestamp(),
+        }),
+    ];
 
     // Revoke any partner read-only access on personal items
     for (const exp of personalExpenses) {
       if (exp.ownerUid === profile.uid && exp.sharedViewerUid !== null) {
-        batch.update(doc(db, 'expenses', exp.id), {
-          sharedViewerUid: null,
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((batch) =>
+          batch.update(doc(db, 'expenses', exp.id), {
+            sharedViewerUid: null,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
     for (const b of personalBudgets) {
       if (b.ownerUid === profile.uid && b.sharedViewerUid !== null) {
-        batch.update(doc(db, 'budgets', b.id), {
-          sharedViewerUid: null,
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((batch) =>
+          batch.update(doc(db, 'budgets', b.id), {
+            sharedViewerUid: null,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
     for (const g of personalGoals) {
       if (g.ownerUid === profile.uid && g.sharedViewerUid !== null) {
-        batch.update(doc(db, 'savingsGoals', g.id), {
-          sharedViewerUid: null,
-          updatedAt: serverTimestamp(),
-        });
+        ops.push((batch) =>
+          batch.update(doc(db, 'savingsGoals', g.id), {
+            sharedViewerUid: null,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     }
 
-    await batch.commit();
+    await commitChunkedOps(ops);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `couples/${activeCouple.id}`);
   }
@@ -522,25 +613,25 @@ export async function deleteAccountCascade(params: {
   }
 
   try {
-    const batch = writeBatch(db);
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
     for (const exp of personalExpenses) {
       if (exp.ownerUid === profile.uid && exp.scope === 'personal') {
-        batch.delete(doc(db, 'expenses', exp.id));
+        ops.push((batch) => batch.delete(doc(db, 'expenses', exp.id)));
       }
     }
     for (const b of personalBudgets) {
       if (b.ownerUid === profile.uid && b.scope === 'personal') {
-        batch.delete(doc(db, 'budgets', b.id));
+        ops.push((batch) => batch.delete(doc(db, 'budgets', b.id)));
       }
     }
     for (const g of personalGoals) {
       if (g.ownerUid === profile.uid && g.scope === 'personal') {
-        batch.delete(doc(db, 'savingsGoals', g.id));
+        ops.push((batch) => batch.delete(doc(db, 'savingsGoals', g.id)));
       }
     }
-    batch.delete(doc(db, 'coupleCodes', profile.coupleCode));
-    batch.delete(doc(db, 'users', profile.uid));
-    await batch.commit();
+    ops.push((batch) => batch.delete(doc(db, 'coupleCodes', profile.coupleCode)));
+    ops.push((batch) => batch.delete(doc(db, 'users', profile.uid)));
+    await commitChunkedOps(ops);
 
     if (auth.currentUser) {
       await deleteUser(auth.currentUser);
@@ -592,11 +683,13 @@ export function subscribeSharedExpenses(
 
 export function subscribePartnerPersonalExpenses(
   viewerUid: string,
+  ownerUid: string,
   onData: (expenses: ExpenseItem[]) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'expenses'),
     where('scope', '==', 'personal'),
+    where('ownerUid', '==', ownerUid),
     where('sharedViewerUid', '==', viewerUid)
   );
   return onSnapshot(
@@ -748,7 +841,7 @@ export async function importStagedExpenses(params: {
   if (selected.length === 0) return 0;
 
   try {
-    const batch = writeBatch(db);
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
     for (const item of selected) {
       const id = generateDocId('exp');
       const isShared = item.scope === 'shared' && activeCouple !== null;
@@ -765,29 +858,31 @@ export async function importStagedExpenses(params: {
           })
         : { [ownerUid]: baseAmount };
 
-      batch.set(doc(db, 'expenses', id), {
-        scope: isShared ? 'shared' : 'personal',
-        ownerUid,
-        sharedViewerUid: isShared ? null : sharedViewerUid,
-        coupleId: isShared ? activeCouple!.id : null,
-        partnerUids: isShared ? activeCouple!.partnerUids : [],
-        title: item.title.trim().slice(0, 140) || 'Imported Expense',
-        category: item.category.trim().slice(0, 40) || 'Other',
-        date: item.date,
-        paidByUid: ownerUid,
-        originalAmount: roundMoney(item.amount),
-        originalCurrency: item.currency,
-        exchangeRate: Number(item.exchangeRate.toFixed(6)),
-        baseAmount,
-        splitType: isShared ? item.splitType : 'equal',
-        splits,
-        isSettled: false,
-        source: 'statement_import',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      ops.push((batch) =>
+        batch.set(doc(db, 'expenses', id), {
+          scope: isShared ? 'shared' : 'personal',
+          ownerUid,
+          sharedViewerUid: isShared ? null : sharedViewerUid,
+          coupleId: isShared ? activeCouple!.id : null,
+          partnerUids: isShared ? activeCouple!.partnerUids : [],
+          title: item.title.trim().slice(0, 140) || 'Imported Expense',
+          category: item.category.trim().slice(0, 40) || 'Other',
+          date: item.date,
+          paidByUid: ownerUid,
+          originalAmount: roundMoney(item.amount),
+          originalCurrency: item.currency,
+          exchangeRate: Number(item.exchangeRate.toFixed(6)),
+          baseAmount,
+          splitType: isShared ? item.splitType : 'equal',
+          splits,
+          isSettled: false,
+          source: 'statement_import',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
-    await batch.commit();
+    await commitChunkedOps(ops);
     return selected.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'expenses(batch_import)');
@@ -890,11 +985,13 @@ export function subscribeSharedBudgets(
 
 export function subscribePartnerPersonalBudgets(
   viewerUid: string,
+  ownerUid: string,
   onData: (budgets: BudgetItem[]) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'budgets'),
     where('scope', '==', 'personal'),
+    where('ownerUid', '==', ownerUid),
     where('sharedViewerUid', '==', viewerUid)
   );
   return onSnapshot(
@@ -1008,11 +1105,13 @@ export function subscribeSharedGoals(
 
 export function subscribePartnerPersonalGoals(
   viewerUid: string,
+  ownerUid: string,
   onData: (goals: SavingsGoalItem[]) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'savingsGoals'),
     where('scope', '==', 'personal'),
+    where('ownerUid', '==', ownerUid),
     where('sharedViewerUid', '==', viewerUid)
   );
   return onSnapshot(
