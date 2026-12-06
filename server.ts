@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -29,6 +30,117 @@ const VALID_CURRENCIES = [
   'EUR', 'USD', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'SEK', 'NOK', 'DKK', 'INR', 'SGD', 'NZD',
 ];
 
+// ============================================================================
+// Firebase ID Token Cryptographic Verification (Google Public X.509 Certs)
+// ============================================================================
+
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: Record<string, string> | null = null;
+let certsExpiresAt = 0;
+
+async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && now < certsExpiresAt) {
+    return cachedCerts;
+  }
+
+  const resp = await fetch(GOOGLE_CERTS_URL, { signal: AbortSignal.timeout(8000) });
+  if (!resp.ok) {
+    throw new Error('Unable to fetch Google Auth verification certificates.');
+  }
+
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const maxAgeSec = maxAgeMatch ? Math.min(Number(maxAgeMatch[1]), 21600) : 3600;
+
+  cachedCerts = (await resp.json()) as Record<string, string>;
+  certsExpiresAt = now + maxAgeSec * 1000;
+  return cachedCerts;
+}
+
+function base64UrlDecode(segment: string): Buffer {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+interface VerifiedFirebaseToken {
+  uid: string;
+  email?: string;
+  emailVerified: boolean;
+}
+
+async function verifyFirebaseIdToken(
+  token: string,
+  expectedProjectId: string
+): Promise<VerifiedFirebaseToken> {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed authentication token.');
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = JSON.parse(base64UrlDecode(headerB64).toString('utf8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(base64UrlDecode(payloadB64).toString('utf8')) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported token signing algorithm.');
+  }
+
+  let certs = await getGooglePublicCerts();
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await getGooglePublicCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) {
+    throw new Error('Unknown signing key identifier.');
+  }
+
+  const signedContent = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+  const signature = base64UrlDecode(signatureB64);
+  const isValidSig = crypto.verify('RSA-SHA256', signedContent, certPem, signature);
+  if (!isValidSig) {
+    throw new Error('Invalid token signature.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== expectedProjectId) {
+    throw new Error('Token audience mismatch.');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${expectedProjectId}`) {
+    throw new Error('Token issuer mismatch.');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Authentication token expired.');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Invalid token issue time.');
+  }
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) {
+    throw new Error('Invalid token subject.');
+  }
+
+  return {
+    uid: payload.sub,
+    email: payload.email,
+    emailVerified: payload.email_verified === true,
+  };
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -46,10 +158,55 @@ function getGeminiClient(): GoogleGenAI {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (IS_PROD && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '15mb' }));
 
-  // Live FX rate proxy using Frankfurter API so browser CSP/CORS never blocks lookups
-  app.get('/api/fx-rate', async (req, res) => {
+  const firebaseProjectId =
+    (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+
+  // Require a valid, email-verified Firebase ID token on protected backend routes
+  const requireVerifiedFirebaseAuth = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token || !firebaseProjectId) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    try {
+      const verified = await verifyFirebaseIdToken(token, firebaseProjectId);
+      if (!verified.emailVerified) {
+        return res
+          .status(403)
+          .json({ error: 'Please verify your email address before using this feature.' });
+      }
+      return next();
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired authentication session.' });
+    }
+  };
+
+  // Live FX rate proxy using Frankfurter API (authenticated)
+  app.get('/api/fx-rate', requireVerifiedFirebaseAuth, async (req, res) => {
     const from = String(req.query.from || '').toUpperCase().trim();
     const to = String(req.query.to || '').toUpperCase().trim();
 
@@ -83,13 +240,16 @@ async function startServer() {
         date: fxData.date || new Date().toISOString().slice(0, 10),
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch live exchange rate';
+      const message =
+        !IS_PROD && err instanceof Error
+          ? err.message
+          : 'Failed to fetch live exchange rate. Please enter a rate manually.';
       return res.status(502).json({ error: message });
     }
   });
 
-  // AI Bank Statement Parser (PDF / CSV -> Structured JSON line items via Gemini)
-  app.post('/api/parse-statement', async (req, res) => {
+  // AI Bank Statement Parser (authenticated PDF / CSV -> Structured JSON via Gemini)
+  app.post('/api/parse-statement', requireVerifiedFirebaseAuth, async (req, res) => {
     try {
       const { fileName, mimeType, base64Data, textContent, baseCurrency } = req.body as {
         fileName?: string;
@@ -99,18 +259,35 @@ async function startServer() {
         baseCurrency?: string;
       };
 
+      const allowedMimeTypes = ['application/pdf', 'text/csv'];
+      const cleanMime = typeof mimeType === 'string' && allowedMimeTypes.includes(mimeType)
+        ? mimeType
+        : null;
+      if (!cleanMime) {
+        return res.status(400).json({ error: 'Only PDF and CSV statements are supported.' });
+      }
+
+      const safeFileName = String(fileName || 'statement')
+        .replace(/[\r\n\t\x00-\x1f]/g, ' ')
+        .trim()
+        .slice(0, 80);
+
       const targetCurrency = VALID_CURRENCIES.includes(String(baseCurrency || '').toUpperCase())
         ? String(baseCurrency).toUpperCase()
         : 'EUR';
 
-      if (!base64Data && !textContent) {
-        return res.status(400).json({ error: 'No statement file content was provided.' });
+      if (cleanMime === 'application/pdf') {
+        if (typeof base64Data !== 'string' || base64Data.length === 0 || base64Data.length > 14_000_000) {
+          return res.status(400).json({ error: 'Invalid or oversized PDF statement payload.' });
+        }
+      } else if (typeof textContent !== 'string' || textContent.trim().length === 0) {
+        return res.status(400).json({ error: 'No CSV statement content was provided.' });
       }
 
       const ai = getGeminiClient();
       const todayIso = new Date().toISOString().slice(0, 10);
 
-      const promptText = `Extract all expense/debit transactions from the uploaded bank or credit card statement (${fileName || 'statement'}).
+      const promptText = `Extract all expense/debit transactions from the uploaded bank or credit card statement (${safeFileName}).
 Rules:
 1. Return ONLY outgoing purchases/expenses (ignore incoming salary, refunds, or balance summary rows unless clearly an expense; flag internal transfers or credit card bill payments with isLikelyTransfer: true so the user can review/ignore them).
 2. Normalize every date to YYYY-MM-DD (if the year is omitted, infer from statement header or default to ${todayIso.slice(0, 4)}).
@@ -121,7 +298,7 @@ Rules:
 
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
-      if (mimeType === 'application/pdf' && base64Data) {
+      if (cleanMime === 'application/pdf' && base64Data) {
         parts.push({
           inlineData: {
             mimeType: 'application/pdf',
@@ -226,7 +403,10 @@ Rules:
       return res.json({ items: sanitizedItems });
     } catch (err) {
       console.error('Statement parse error:', err);
-      const message = err instanceof Error ? err.message : 'Failed to parse bank statement.';
+      const message =
+        !IS_PROD && err instanceof Error
+          ? err.message
+          : 'Failed to parse bank statement. Please try again.';
       return res.status(500).json({ error: message });
     }
   });

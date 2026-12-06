@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, FileText, Loader2, Trash2, Upload, X } from 'lucide-react';
+import { getAuthHeaders } from '../lib/firebase';
 import {
   EXPENSE_CATEGORIES,
   type CoupleWorkspace,
@@ -44,8 +45,10 @@ export function StatementInboxModal({
     await Promise.all(
       uniqueForeign.map(async (cur) => {
         try {
+          const headers = await getAuthHeaders();
           const resp = await fetch(
-            `/api/fx-rate?from=${encodeURIComponent(cur)}&to=${encodeURIComponent(baseCurrency)}`
+            `/api/fx-rate?from=${encodeURIComponent(cur)}&to=${encodeURIComponent(baseCurrency)}`,
+            { headers }
           );
           const data = (await resp.json()) as { rate?: number };
           if (resp.ok && typeof data.rate === 'number' && data.rate > 0) {
@@ -107,9 +110,10 @@ export function StatementInboxModal({
         bodyPayload.textContent = await file.text();
       }
 
+      const authHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/parse-statement', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify(bodyPayload),
       });
 

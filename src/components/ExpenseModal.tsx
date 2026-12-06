@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Trash2, X } from 'lucide-react';
+import { getAuthHeaders } from '../lib/firebase';
 import {
   EXPENSE_CATEGORIES,
   SUPPORTED_CURRENCIES,
@@ -160,8 +161,10 @@ export function ExpenseModal({
     setFxLoading(true);
     setFxNote(null);
     try {
+      const headers = await getAuthHeaders();
       const resp = await fetch(
-        `/api/fx-rate?from=${encodeURIComponent(fromCur)}&to=${encodeURIComponent(toCur)}`
+        `/api/fx-rate?from=${encodeURIComponent(fromCur)}&to=${encodeURIComponent(toCur)}`,
+        { headers }
       );
       const data = (await resp.json()) as { rate?: number; date?: string; error?: string };
       if (!resp.ok || typeof data.rate !== 'number') {

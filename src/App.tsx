@@ -70,7 +70,12 @@ import {
   roundMoney,
 } from './utils/financeMath';
 import { ArchivedCoupleModal } from './components/ArchivedCoupleModal';
-import { ProfileSetupScreen, SignInScreen, UserAvatar } from './components/AuthOnboarding';
+import {
+  ProfileSetupScreen,
+  SignInScreen,
+  UserAvatar,
+  VerifyEmailScreen,
+} from './components/AuthOnboarding';
 import { BudgetsSection } from './components/BudgetsSection';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExpenseList } from './components/ExpenseList';
@@ -85,6 +90,7 @@ type NavTab = 'shared' | 'personal' | 'settle';
 function DuoSpendApp() {
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
@@ -124,6 +130,7 @@ function DuoSpendApp() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
+      setEmailVerified(Boolean(user?.emailVerified));
       setAuthReady(true);
       if (!user) {
         setProfile(null);
@@ -144,9 +151,9 @@ function DuoSpendApp() {
     return unsub;
   }, []);
 
-  // 2. Subscribe to User Profile & Firestore Collections once authenticated
+  // 2. Subscribe to User Profile & Firestore Collections once authenticated and email-verified
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUser || !emailVerified) return;
     setProfileReady(false);
 
     const unsubs = [
@@ -170,7 +177,7 @@ function DuoSpendApp() {
     return () => {
       for (const u of unsubs) u();
     };
-  }, [authUser]);
+  }, [authUser, emailVerified]);
 
   const activeCouple = useMemo(
     () => couples.find((c) => c.status === 'active') || null,
@@ -246,7 +253,7 @@ function DuoSpendApp() {
   }, [activeCouple, activeCoupleExpenses, activeCoupleSettlements]);
 
   // Loading states
-  if (!authReady || (authUser && !profileReady)) {
+  if (!authReady || (authUser && emailVerified && !profileReady)) {
     return (
       <div className="min-h-screen bg-[#F7EAE8] flex flex-col items-center justify-center gap-4 p-6">
         <img
@@ -261,6 +268,15 @@ function DuoSpendApp() {
 
   if (!authUser) {
     return <SignInScreen />;
+  }
+
+  if (!emailVerified) {
+    return (
+      <VerifyEmailScreen
+        user={authUser}
+        onVerified={() => setEmailVerified(true)}
+      />
+    );
   }
 
   if (!profile) {

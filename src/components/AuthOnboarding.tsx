@@ -1,6 +1,26 @@
 import React, { useState } from 'react';
-import { signInWithPopup, type User } from 'firebase/auth';
-import { ArrowRight, Check, Lock, ShieldCheck, Sparkles, Users } from 'lucide-react';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
+import {
+  ArrowRight,
+  Check,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import { SUPPORTED_CURRENCIES, type CurrencyCode } from '../types/finance';
 
@@ -66,20 +86,116 @@ export function UserAvatar({
   );
 }
 
+function mapFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Switch to Sign in instead.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/weak-password':
+      return 'Choose a stronger password with at least 8 characters.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email or password. Please check your credentials and try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes before trying again.';
+    case 'auth/operation-not-allowed':
+      return 'Email & Password sign-in is not yet enabled in your Firebase project. Enable it in Firebase Console → Authentication → Sign-in method → Email/Password.';
+    case 'auth/popup-closed-by-user':
+      return '';
+    default:
+      return err instanceof Error ? err.message : 'Unable to complete authentication.';
+  }
+}
+
 export function SignInScreen() {
+  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
   const [loading, setLoading] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setError(null);
+    setResetSent(false);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in right now.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setError(msg);
+      const msg = mapFirebaseAuthError(err);
+      if (msg) setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResetSent(false);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
+    if (authMode === 'register') {
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters long.');
+        return;
       }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+    } else if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      if (authMode === 'register') {
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        const trimmedName = fullName.trim().slice(0, 60);
+        if (trimmedName) {
+          await updateProfile(cred.user, { displayName: trimmedName });
+        }
+        await sendEmailVerification(cred.user);
+      } else {
+        await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      }
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      if (msg) setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError(null);
+    setResetSent(false);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError('Enter your email address above first, then click Forgot password.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, trimmedEmail);
+      setResetSent(true);
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      if (msg) setError(msg);
     } finally {
       setLoading(false);
     }
@@ -97,63 +213,36 @@ export function SignInScreen() {
         </div>
         <button
           type="button"
-          onClick={handleGoogleSignIn}
-          disabled={loading}
-          className="min-h-[44px] px-5 py-2.5 rounded-xl sage-gradient text-white text-sm font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 disabled:opacity-60"
+          onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-white border border-[#DEE6EE] text-[#1B2836] text-sm font-semibold hover:bg-[#EFF4F8] transition-colors whitespace-nowrap shrink-0"
         >
-          {loading ? 'Signing in…' : 'Sign in'}
+          {authMode === 'login' ? 'Create account' : 'Sign in'}
         </button>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 lg:py-14 grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-        <div className="lg:col-span-7 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-6 lg:py-12 grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+        {/* Editorial overview */}
+        <div className="lg:col-span-6 space-y-6">
           <p className="text-sm font-medium text-[#5B88B3]">
             Personal & couples finance, kept calm and clear
           </p>
-          <h1 className="text-4xl sm:text-5xl lg:text-[3.35rem] font-bold tracking-tight text-[#1B2836] leading-[1.08] max-w-2xl">
+          <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-[#1B2836] leading-[1.08] max-w-xl">
             Shared money without giving up personal space.
           </h1>
-          <p className="text-base sm:text-lg text-[#495E73] leading-relaxed max-w-xl">
+          <p className="text-base text-[#495E73] leading-relaxed max-w-lg">
             Track your own spending privately in Solo Mode, then link with your partner whenever
             you are ready for custom expense splits, multi-currency FX locking, rollover budgets,
             joint savings goals, and clean monthly statements.
           </p>
 
-          <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-4">
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={loading}
-              className="min-h-[52px] px-7 py-3.5 rounded-2xl sage-gradient text-white font-semibold text-base flex items-center justify-center gap-3 shadow-sm hover:opacity-95 active:scale-[0.99] transition-all whitespace-nowrap disabled:opacity-60"
-            >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.74 4.35-5.27 4.35-3.17 0-5.76-2.63-5.76-5.88s2.59-5.88 5.76-5.88c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.14 14.69 3.2 12.17 3.2 7.21 3.2 3.2 7.21 3.2 12.17s4.01 8.97 8.97 8.97c5.18 0 8.62-3.64 8.62-8.77 0-.59-.07-1.04-.15-1.27z"
-                />
-              </svg>
-              <span>{loading ? 'Connecting to Google…' : 'Continue with Google'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <p className="text-xs text-[#687D91]">
-              Free workspace · Private by default · Real-time sync
-            </p>
-          </div>
-
-          {error && (
-            <div className="p-4 rounded-2xl bg-[#FDF2F2] border border-[#F2CACA] text-sm text-[#A93838]">
-              {error}
-            </div>
-          )}
-
-          <div className="pt-6 border-t border-[#E6D6D3] grid sm:grid-cols-3 gap-6">
+          <div className="pt-4 border-t border-[#E6D6D3] grid sm:grid-cols-3 gap-5">
             <div>
               <div className="flex items-center gap-2 text-sm font-semibold text-[#1B2836] mb-1">
                 <Lock className="w-4 h-4 text-[#5B88B3]" />
                 <span>Private Personal Tab</span>
               </div>
               <p className="text-xs text-[#53697E] leading-relaxed">
-                Your personal ledger stays strictly private unless you explicitly toggle partner visibility.
+                Strictly private unless you explicitly toggle partner visibility.
               </p>
             </div>
             <div>
@@ -162,7 +251,7 @@ export function SignInScreen() {
                 <span>4 Custom Split Modes</span>
               </div>
               <p className="text-xs text-[#53697E] leading-relaxed">
-                Split 50/50, by income percentage, exact base amounts, or 100% owed by partner.
+                50/50, income percentage, exact base amounts, or 100% partner.
               </p>
             </div>
             <div>
@@ -171,69 +260,317 @@ export function SignInScreen() {
                 <span>AI Statement Inbox</span>
               </div>
               <p className="text-xs text-[#53697E] leading-relaxed">
-                Upload PDF or CSV bank statements and review every line item before importing.
+                Upload PDF or CSV statements and review every line before saving.
               </p>
             </div>
           </div>
+
+          <div className="flex items-center gap-2 text-xs text-[#53697E]">
+            <ShieldCheck className="w-4 h-4 text-[#5B88B3] shrink-0" />
+            <span>Immutable read-only archive preserved automatically if a couple disconnects.</span>
+          </div>
         </div>
 
-        <div className="lg:col-span-5">
-          <div className="bg-white rounded-3xl border border-[#DEE6EE] p-6 sm:p-8 shadow-sm space-y-6">
-            <div className="flex items-center justify-between">
-              <img
-                src="/assets/aistudio/DuoSpend_Logo_3c8262c2.png"
-                alt="DuoSpend illustration"
-                className="h-20 w-auto object-contain mix-blend-multiply"
-              />
-              <div className="text-right">
-                <p className="text-xs text-[#687D91]">Example Shared Space</p>
-                <p className="text-sm font-semibold text-[#1B2836]">December Overview</p>
-              </div>
+        {/* Interactive Registration & Sign-In Card */}
+        <div className="lg:col-span-6">
+          <div className="bg-white rounded-3xl border border-[#DEE6EE] p-6 sm:p-8 shadow-sm space-y-5 max-w-md mx-auto lg:ml-auto lg:mr-0">
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#EFF4F8] rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setError(null);
+                  setResetSent(false);
+                }}
+                className={`min-h-[40px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                  authMode === 'register'
+                    ? 'bg-white text-[#1B2836] shadow-xs'
+                    : 'text-[#53697E] hover:text-[#1B2836]'
+                }`}
+              >
+                Create account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setError(null);
+                  setResetSent(false);
+                }}
+                className={`min-h-[40px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                  authMode === 'login'
+                    ? 'bg-white text-[#1B2836] shadow-xs'
+                    : 'text-[#53697E] hover:text-[#1B2836]'
+                }`}
+              >
+                Sign in
+              </button>
             </div>
 
-            <div className="rounded-2xl sage-gradient text-white p-5 space-y-3">
-              <div className="flex items-center justify-between text-xs text-white/80">
-                <span>Monthly Shared Spend</span>
-                <span>60 / 40 Default Split</span>
-              </div>
-              <p className="text-3xl font-bold tabular-nums tracking-tight">€1,842.50</p>
-              <div className="pt-2 border-t border-white/15 flex items-center justify-between text-xs">
-                <span className="text-white/85">Net Settlement</span>
-                <span className="font-semibold tabular-nums">All square · €0.00</span>
-              </div>
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={loading}
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-white border border-[#D2DFEB] hover:bg-[#EFF4F8] text-[#1B2836] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.74 4.35-5.27 4.35-3.17 0-5.76-2.63-5.76-5.88s2.59-5.88 5.76-5.88c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.14 14.69 3.2 12.17 3.2 7.21 3.2 3.2 7.21 3.2 12.17s4.01 8.97 8.97 8.97c5.18 0 8.62-3.64 8.62-8.77 0-.59-.07-1.04-.15-1.27z"
+                />
+              </svg>
+              <span>Continue with Google</span>
+            </button>
+
+            <div className="relative flex items-center justify-center">
+              <div className="w-full border-t border-[#EFF4F8]" />
+              <span className="bg-white px-3 text-xs text-[#687D91] whitespace-nowrap">
+                or with email & password
+              </span>
+              <div className="w-full border-t border-[#EFF4F8]" />
             </div>
 
-            <div className="space-y-3">
-              <div className="flex items-center justify-between py-2.5 border-b border-[#EFF4F8]">
+            <form onSubmit={handleEmailAuth} className="space-y-4">
+              {authMode === 'register' && (
                 <div>
-                  <p className="text-sm font-semibold text-[#1B2836]">Weekly Market & Produce</p>
-                  <p className="text-xs text-[#687D91]">Groceries · 50/50 Split</p>
+                  <label
+                    htmlFor="auth-name"
+                    className="block text-xs font-medium text-[#53697E] mb-1.5"
+                  >
+                    First name or display name
+                  </label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    maxLength={60}
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="e.g., Maya"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#EFF4F8]/60 border border-[#D2DFEB] text-sm text-[#1B2836] focus:bg-white focus:border-[#5B88B3] outline-none"
+                  />
                 </div>
-                <p className="text-sm font-semibold tabular-nums text-[#1B2836]">€114.20</p>
-              </div>
-              <div className="flex items-center justify-between py-2.5 border-b border-[#EFF4F8]">
-                <div>
-                  <p className="text-sm font-semibold text-[#1B2836]">Lisbon Flight Deposit</p>
-                  <p className="text-xs text-[#687D91]">Travel · $420.00 locked @ 0.92</p>
-                </div>
-                <p className="text-sm font-semibold tabular-nums text-[#1B2836]">€386.40</p>
-              </div>
-              <div className="flex items-center justify-between pt-1">
-                <div>
-                  <p className="text-sm font-semibold text-[#1B2836]">Apartment Deposit Goal</p>
-                  <p className="text-xs text-[#687D91]">Shared Savings · 74% reached</p>
-                </div>
-                <p className="text-sm font-semibold tabular-nums text-[#5B88B3]">€7,400 / €10k</p>
-              </div>
-            </div>
+              )}
 
-            <div className="flex items-center gap-2 text-xs text-[#53697E] pt-2 border-t border-[#DEE6EE]">
-              <ShieldCheck className="w-4 h-4 text-[#5B88B3] shrink-0" />
-              <span>Immutable archive preserved if a couple disconnects.</span>
-            </div>
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-xs font-medium text-[#53697E] mb-1.5"
+                >
+                  Email address
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#EFF4F8]/60 border border-[#D2DFEB] text-sm text-[#1B2836] focus:bg-white focus:border-[#5B88B3] outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="auth-password" className="block text-xs font-medium text-[#53697E]">
+                    Password
+                  </label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={handleForgotPassword}
+                      disabled={loading}
+                      className="text-xs font-medium text-[#3E6891] hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={authMode === 'register' ? 8 : 1}
+                    autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={authMode === 'register' ? 'At least 8 characters' : 'Enter password'}
+                    className="w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-xl bg-[#EFF4F8]/60 border border-[#D2DFEB] text-sm text-[#1B2836] focus:bg-white focus:border-[#5B88B3] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[#687D91] hover:text-[#1B2836]"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {authMode === 'register' && (
+                <div>
+                  <label
+                    htmlFor="auth-confirm"
+                    className="block text-xs font-medium text-[#53697E] mb-1.5"
+                  >
+                    Confirm password
+                  </label>
+                  <input
+                    id="auth-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your password"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#EFF4F8]/60 border border-[#D2DFEB] text-sm text-[#1B2836] focus:bg-white focus:border-[#5B88B3] outline-none"
+                  />
+                </div>
+              )}
+
+              {resetSent && (
+                <div className="p-3.5 rounded-xl bg-[#EFF4F8] border border-[#C6D8E8] text-xs text-[#3E6891]">
+                  Password reset link sent to <strong>{email.trim()}</strong>. Check your inbox.
+                </div>
+              )}
+
+              {error && (
+                <div className="p-3.5 rounded-xl bg-[#FDF2F2] border border-[#F2CACA] text-xs text-[#A93838] leading-relaxed">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full min-h-[48px] px-5 py-3 rounded-xl sage-gradient text-white font-semibold text-sm flex items-center justify-center gap-2 hover:opacity-95 transition-opacity disabled:opacity-60"
+              >
+                <span>
+                  {loading
+                    ? authMode === 'register'
+                      ? 'Creating account…'
+                      : 'Signing in…'
+                    : authMode === 'register'
+                      ? 'Create account with email'
+                      : 'Sign in with email'}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
           </div>
         </div>
       </main>
+    </div>
+  );
+}
+
+export function VerifyEmailScreen({
+  user,
+  onVerified,
+}: {
+  user: User;
+  onVerified: () => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleCheckVerified = async () => {
+    setChecking(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      await user.reload();
+      await user.getIdToken(true);
+      if (auth.currentUser?.emailVerified) {
+        onVerified();
+      } else {
+        setError('Your email is not verified yet. Open the link we sent to your inbox, then click again.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to check verification status.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleResend = async () => {
+    setResending(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      await sendEmailVerification(user);
+      setStatusMessage(`Fresh verification email sent to ${user.email}.`);
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      setError(msg || 'Unable to resend verification email right now.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F7EAE8] flex items-center justify-center p-6">
+      <div className="w-full max-w-md bg-white rounded-3xl border border-[#DEE6EE] p-7 sm:p-9 shadow-sm space-y-5">
+        <div className="w-12 h-12 rounded-2xl bg-[#EFF4F8] text-[#5B88B3] flex items-center justify-center">
+          <Mail className="w-6 h-6" />
+        </div>
+
+        <div className="space-y-1.5">
+          <h1 className="text-2xl font-bold text-[#1B2836]">Verify your email</h1>
+          <p className="text-sm text-[#53697E] leading-relaxed">
+            We sent a confirmation link to{' '}
+            <strong className="text-[#1B2836]">{user.email}</strong>. Click the link in your inbox
+            to unlock your DuoSpend workspace.
+          </p>
+        </div>
+
+        {statusMessage && (
+          <div className="p-3.5 rounded-xl bg-[#EFF4F8] border border-[#C6D8E8] text-xs text-[#3E6891]">
+            {statusMessage}
+          </div>
+        )}
+
+        {error && (
+          <div className="p-3.5 rounded-xl bg-[#FDF2F2] border border-[#F2CACA] text-xs text-[#A93838]">
+            {error}
+          </div>
+        )}
+
+        <div className="space-y-2.5 pt-1">
+          <button
+            type="button"
+            disabled={checking}
+            onClick={handleCheckVerified}
+            className="w-full min-h-[46px] px-5 py-3 rounded-xl sage-gradient text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
+            <span>{checking ? 'Checking…' : "I've verified my email"}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={resending}
+            onClick={handleResend}
+            className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-[#EFF4F8] hover:bg-[#E1EAF2] text-[#3E6891] text-sm font-semibold transition-colors disabled:opacity-60"
+          >
+            {resending ? 'Sending…' : 'Resend verification email'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="w-full min-h-[40px] text-xs font-medium text-[#53697E] hover:text-[#1B2836]"
+          >
+            Sign out and use a different account
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
