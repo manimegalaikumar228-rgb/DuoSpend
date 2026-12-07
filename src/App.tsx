@@ -78,6 +78,7 @@ import {
   UserAvatar,
   VerifyEmailScreen,
 } from './components/AuthOnboarding';
+import { BrandLogo } from './components/BrandLogo';
 import { BudgetsSection } from './components/BudgetsSection';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExpenseList } from './components/ExpenseList';
@@ -409,11 +410,7 @@ function DuoSpendApp() {
   if (!authReady || (authUser && emailVerified && !profileReady)) {
     return (
       <div className="min-h-screen bg-[#F7EAE8] flex flex-col items-center justify-center gap-4 p-6">
-        <img
-          src="/assets/aistudio/DuoSpend_Logo_3c8262c2.png"
-          alt="DuoSpend"
-          className="h-14 w-auto object-contain mix-blend-multiply"
-        />
+        <BrandLogo size="loader" />
         <Loader2 className="w-6 h-6 text-[#5B88B3] animate-spin" />
         {loadingSlow && authUser && (
           <div className="max-w-sm bg-white rounded-2xl border border-[#DEE6EE] p-5 shadow-sm text-center space-y-3 mt-2">
@@ -574,18 +571,14 @@ function DuoSpendApp() {
     <div className="min-h-screen bg-[#F7EAE8] text-[#1B2836] pb-28">
       {/* Top Bar Contract: Brand wordmark — Navigation links (desktop) — Primary Action */}
       <header className="sticky top-0 z-30 bg-[#F7EAE8]/90 backdrop-blur-md border-b border-[#E8D8D5]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-[72px] sm:h-20 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={() => setActiveTab(activeCouple ? 'shared' : 'personal')}
             className="flex items-center gap-2 whitespace-nowrap shrink-0"
             aria-label="DuoSpend Home"
           >
-            <img
-              src="/assets/aistudio/DuoSpend_Logo_3c8262c2.png"
-              alt="DuoSpend"
-              className="h-9 sm:h-10 w-auto object-contain mix-blend-multiply"
-            />
+            <BrandLogo size="nav" />
           </button>
 
           {/* Desktop nav links */}

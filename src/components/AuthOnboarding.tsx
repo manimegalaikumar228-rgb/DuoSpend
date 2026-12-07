@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import { SUPPORTED_CURRENCIES, type CurrencyCode } from '../types/finance';
+import { BrandLogo } from './BrandLogo';
 
 export const AVATAR_PRESETS = [
   { id: 'sage', label: 'Steel Blue', bg: '#5B88B3', fg: '#FFFFFF' },
@@ -238,13 +239,9 @@ export function SignInScreen() {
 
   return (
     <div className="min-h-screen bg-[#F7EAE8] flex flex-col">
-      <header className="max-w-6xl w-full mx-auto px-6 py-6 flex items-center justify-between gap-8">
+      <header className="max-w-6xl w-full mx-auto px-6 py-5 flex items-center justify-between gap-8">
         <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
-          <img
-            src="/assets/aistudio/DuoSpend_Logo_3c8262c2.png"
-            alt="DuoSpend"
-            className="h-11 w-auto object-contain mix-blend-multiply"
-          />
+          <BrandLogo size="auth" />
         </div>
         <button
           type="button"
@@ -681,11 +678,7 @@ export function ProfileSetupScreen({
     <div className="min-h-screen bg-[#F7EAE8] flex items-center justify-center p-6">
       <div className="w-full max-w-lg bg-white rounded-3xl border border-[#DEE6EE] p-7 sm:p-9 shadow-sm">
         <div className="flex items-center justify-between mb-6">
-          <img
-            src="/assets/aistudio/DuoSpend_Logo_3c8262c2.png"
-            alt="DuoSpend"
-            className="h-11 w-auto object-contain mix-blend-multiply"
-          />
+          <BrandLogo size="setup" />
           <span className="text-xs font-medium text-[#687D91]">Step 1 of 1</span>
         </div>
 
