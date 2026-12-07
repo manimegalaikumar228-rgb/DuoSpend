@@ -12,6 +12,7 @@ import {
 import {
   ArrowRight,
   Check,
+  Copy,
   Eye,
   EyeOff,
   Lock,
@@ -102,8 +103,15 @@ function mapFirebaseAuthError(err: unknown): string {
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a few minutes before trying again.';
     case 'auth/operation-not-allowed':
-      return 'Email & Password sign-in is not yet enabled in your Firebase project. Enable it in Firebase Console → Authentication → Sign-in method → Email/Password.';
+      return 'This sign-in method is not enabled in your Firebase project yet. Enable Google or Email/Password in Firebase Console → Authentication → Sign-in method.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Google sign-in is blocked because "${host}" is not listed in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again, or sign in with email & password.';
     case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
       return '';
     default:
       return err instanceof Error ? err.message : 'Unable to complete authentication.';
@@ -121,14 +129,22 @@ export function SignInScreen() {
   const [loading, setLoading] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setError(null);
+    setUnauthorizedHost(null);
+    setCopiedHost(false);
     setResetSent(false);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
+        setUnauthorizedHost(window.location.hostname);
+      }
       const msg = mapFirebaseAuthError(err);
       if (msg) setError(msg);
     } finally {
@@ -136,9 +152,21 @@ export function SignInScreen() {
     }
   };
 
+  const handleCopyUnauthorizedHost = async () => {
+    if (!unauthorizedHost || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedHost);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // Clipboard write may be blocked in restricted iframes; user can select text directly
+    }
+  };
+
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setUnauthorizedHost(null);
     setResetSent(false);
 
     const trimmedEmail = email.trim();
@@ -183,6 +211,7 @@ export function SignInScreen() {
 
   const handleForgotPassword = async () => {
     setError(null);
+    setUnauthorizedHost(null);
     setResetSent(false);
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
@@ -286,6 +315,7 @@ export function SignInScreen() {
                 onClick={() => {
                   setAuthMode('register');
                   setError(null);
+                  setUnauthorizedHost(null);
                   setResetSent(false);
                 }}
                 className={`min-h-[40px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
@@ -301,6 +331,7 @@ export function SignInScreen() {
                 onClick={() => {
                   setAuthMode('login');
                   setError(null);
+                  setUnauthorizedHost(null);
                   setResetSent(false);
                 }}
                 className={`min-h-[40px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
@@ -445,8 +476,32 @@ export function SignInScreen() {
               )}
 
               {error && (
-                <div className="p-3.5 rounded-xl bg-[#FDF2F2] border border-[#F2CACA] text-xs text-[#A93838] leading-relaxed">
-                  {error}
+                <div className="p-3.5 rounded-xl bg-[#FDF2F2] border border-[#F2CACA] text-xs text-[#A93838] leading-relaxed space-y-2">
+                  <p>{error}</p>
+                  {unauthorizedHost && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <code className="px-2 py-1 rounded-md bg-white/80 border border-[#F2CACA] text-[11px] font-mono text-[#1B2836] break-all select-all">
+                        {unauthorizedHost}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={handleCopyUnauthorizedHost}
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#F2CACA] text-[#1B2836] font-semibold hover:bg-[#FDF8F8] transition-colors"
+                      >
+                        {copiedHost ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#3E6891]" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

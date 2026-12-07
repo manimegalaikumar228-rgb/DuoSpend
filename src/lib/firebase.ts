@@ -10,21 +10,83 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 let initPromise: Promise<void> | null = null;
 
+interface RuntimeFirebaseConfig {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+}
+
+async function loadFirebaseConfig(): Promise<Required<RuntimeFirebaseConfig>> {
+  let runtime: RuntimeFirebaseConfig = {};
+  try {
+    const res = await fetch('/api/firebase-config', { cache: 'no-store' });
+    if (res.ok) {
+      const data = (await res.json()) as RuntimeFirebaseConfig;
+      if (data && typeof data === 'object') {
+        runtime = data;
+      }
+    }
+  } catch {
+    // Fall back to build-time Vite env vars if backend config route is unreachable
+  }
+
+  const apiKey = (runtime.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '').trim();
+  const projectId = (runtime.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  const rawAuthDomain = (
+    runtime.authDomain ||
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
+    ''
+  ).trim();
+  const authDomain = (rawAuthDomain || (projectId ? `${projectId}.firebaseapp.com` : ''))
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+  const storageBucket = (
+    runtime.storageBucket ||
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
+    ''
+  ).trim();
+  const messagingSenderId = (
+    runtime.messagingSenderId ||
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+    ''
+  ).trim();
+  const appId = (runtime.appId || import.meta.env.VITE_FIREBASE_APP_ID || '').trim();
+  const firestoreDatabaseId =
+    (runtime.firestoreDatabaseId || import.meta.env.VITE_FIREBASE_DATABASE_ID || '').trim() ||
+    '(default)';
+
+  return {
+    apiKey,
+    authDomain,
+    projectId,
+    storageBucket,
+    messagingSenderId,
+    appId,
+    firestoreDatabaseId,
+  };
+}
+
 export async function initFirebase(): Promise<void> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
-    const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN;
-    const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
-    const storageBucket = import.meta.env.VITE_FIREBASE_STORAGE_BUCKET;
-    const messagingSenderId = import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID;
-    const appId = import.meta.env.VITE_FIREBASE_APP_ID;
-    const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID || '(default)';
+    const {
+      apiKey,
+      authDomain,
+      projectId,
+      storageBucket,
+      messagingSenderId,
+      appId,
+      firestoreDatabaseId,
+    } = await loadFirebaseConfig();
 
     if (!apiKey || !projectId) {
       throw new Error(
-        'Missing Firebase environment variables. Set VITE_FIREBASE_API_KEY and VITE_FIREBASE_PROJECT_ID in your .env file.'
+        'Missing Firebase environment variables. Set VITE_FIREBASE_API_KEY and VITE_FIREBASE_PROJECT_ID in your deployment secrets or .env file.'
       );
     }
 

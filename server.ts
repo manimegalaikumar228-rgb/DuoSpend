@@ -284,6 +284,68 @@ async function startServer() {
   const fxRateLimiter = createUserRateLimiter(60, 60_000); // 60 FX lookups / min per user
   const statementRateLimiter = createUserRateLimiter(10, 15 * 60_000); // 10 parses / 15 min per user
 
+  // Public Firebase Web SDK client configuration loaded at runtime from server env vars.
+  // Allows production deployments (where secrets are injected at runtime, not build time)
+  // and key rotations to work without rebuilding the client bundle. Never exposes private keys.
+  app.get('/api/firebase-config', (_req, res) => {
+    const apiKey = (
+      process.env.VITE_FIREBASE_API_KEY ||
+      process.env.FIREBASE_API_KEY ||
+      ''
+    ).trim();
+    const projectId = (
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      process.env.FIREBASE_PROJECT_ID ||
+      ''
+    ).trim();
+    const rawAuthDomain = (
+      process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+      process.env.FIREBASE_AUTH_DOMAIN ||
+      ''
+    ).trim();
+    const authDomain = (rawAuthDomain || (projectId ? `${projectId}.firebaseapp.com` : ''))
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '');
+    const storageBucket = (
+      process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+      process.env.FIREBASE_STORAGE_BUCKET ||
+      ''
+    ).trim();
+    const messagingSenderId = (
+      process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+      process.env.FIREBASE_MESSAGING_SENDER_ID ||
+      ''
+    ).trim();
+    const appId = (
+      process.env.VITE_FIREBASE_APP_ID ||
+      process.env.FIREBASE_APP_ID ||
+      ''
+    ).trim();
+    const firestoreDatabaseId =
+      (
+        process.env.VITE_FIREBASE_DATABASE_ID ||
+        process.env.FIREBASE_DATABASE_ID ||
+        ''
+      ).trim() || '(default)';
+
+    if (!apiKey || !projectId) {
+      return res.status(503).json({
+        error:
+          'Firebase environment variables are not configured on the server. Set VITE_FIREBASE_API_KEY and VITE_FIREBASE_PROJECT_ID in your deployment secrets.',
+      });
+    }
+
+    return res.json({
+      apiKey,
+      authDomain,
+      projectId,
+      storageBucket,
+      messagingSenderId,
+      appId,
+      firestoreDatabaseId,
+    });
+  });
+
   // Live FX rate proxy using Frankfurter API (authenticated + rate-limited)
   app.get('/api/fx-rate', requireVerifiedFirebaseAuth, fxRateLimiter, async (req, res) => {
     const from = String(req.query.from || '').toUpperCase().trim();
