@@ -117,7 +117,14 @@ export function StatementInboxModal({
         body: JSON.stringify(bodyPayload),
       });
 
-      const data = (await response.json()) as {
+      if (response.status === 413) {
+        throw new Error(
+          'This file exceeds the server upload limit (~3 MB PDF / 4 MB CSV on serverless hosting). Try splitting the statement or exporting a CSV.'
+        );
+      }
+
+      const rawBody = await response.text();
+      let data: {
         items?: Array<{
           id: string;
           date: string;
@@ -128,7 +135,22 @@ export function StatementInboxModal({
           isLikelyTransfer: boolean;
         }>;
         error?: string;
-      };
+      } = {};
+
+      if (rawBody) {
+        try {
+          data = JSON.parse(rawBody) as typeof data;
+        } catch {
+          if (!response.ok) {
+            throw new Error(
+              response.status === 504
+                ? 'Statement parsing timed out. Please try a smaller statement or CSV export.'
+                : 'Statement parsing failed. Please try again.'
+            );
+          }
+          throw new Error('Received an unexpected response while parsing the statement.');
+        }
+      }
 
       if (!response.ok) {
         throw new Error(data.error || 'Statement parsing failed.');
