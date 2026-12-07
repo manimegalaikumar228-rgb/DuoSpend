@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Calendar,
   Eye,
   Home,
   Link2,
   Loader2,
   Plus,
+  RotateCcw,
   Scale,
   Settings,
   Upload,
@@ -87,12 +89,63 @@ import { StatementInboxModal } from './components/StatementInboxModal';
 
 type NavTab = 'shared' | 'personal' | 'settle';
 
+interface WorkspaceErrorState {
+  title: string;
+  message: string;
+  detail: string;
+}
+
+function formatFirestoreListenerError(err: Error): WorkspaceErrorState {
+  let rawMessage = err.message || 'Unable to connect to Firestore.';
+  let detail = '';
+  try {
+    const parsed = JSON.parse(err.message) as {
+      error?: string;
+      operationType?: string;
+      path?: string;
+    };
+    if (parsed?.error) {
+      rawMessage = parsed.error;
+      detail = `${parsed.operationType ?? 'read'} on ${parsed.path ?? 'database'}`;
+    }
+  } catch {
+    // Plain error message
+  }
+
+  const lower = rawMessage.toLowerCase();
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return {
+      title: 'Firestore access blocked',
+      message:
+        'Your Firebase project denied access to your profile. Publish the updated firestore.rules to your Firebase project (run `npm run firebase:deploy:firestore` or paste firestore.rules in Firebase Console → Firestore → Rules), then click Retry.',
+      detail: detail ? `${detail} — ${rawMessage}` : rawMessage,
+    };
+  }
+  if (lower.includes('index') || lower.includes('failed-precondition')) {
+    return {
+      title: 'Firestore index required',
+      message:
+        'A required Firestore composite index is missing or still building. Run `npm run firebase:deploy:firestore` to publish firestore.indexes.json, wait a minute, then click Retry.',
+      detail: detail ? `${detail} — ${rawMessage}` : rawMessage,
+    };
+  }
+  return {
+    title: 'Unable to load your workspace',
+    message:
+      'Could not reach Cloud Firestore. Confirm Cloud Firestore is enabled in your Firebase project and that VITE_FIREBASE_PROJECT_ID and VITE_FIREBASE_DATABASE_ID match your database.',
+    detail: detail ? `${detail} — ${rawMessage}` : rawMessage,
+  };
+}
+
 function DuoSpendApp() {
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [emailVerified, setEmailVerified] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [firestoreError, setFirestoreError] = useState<WorkspaceErrorState | null>(null);
+  const [loadingSlow, setLoadingSlow] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const [couples, setCouples] = useState<CoupleWorkspace[]>([]);
   const [personalExpenses, setPersonalExpenses] = useState<ExpenseItem[]>([]);
@@ -135,6 +188,8 @@ function DuoSpendApp() {
       if (!user) {
         setProfile(null);
         setProfileReady(false);
+        setFirestoreError(null);
+        setLoadingSlow(false);
         setCouples([]);
         setPersonalExpenses([]);
         setSharedExpenses([]);
@@ -151,30 +206,64 @@ function DuoSpendApp() {
     return unsub;
   }, []);
 
-  // 2. Subscribe to User Profile & Firestore Collections once authenticated and email-verified
+  // 2a. Subscribe to User Profile first once authenticated and email-verified
   useEffect(() => {
     if (!authUser || !emailVerified) return;
     setProfileReady(false);
+    setFirestoreError(null);
+    setLoadingSlow(false);
 
-    const unsubs = [
-      subscribeUserProfile(authUser.uid, (p) => {
+    const slowTimer = window.setTimeout(() => {
+      setLoadingSlow(true);
+    }, 10000);
+
+    const unsub = subscribeUserProfile(
+      authUser.uid,
+      (p) => {
+        window.clearTimeout(slowTimer);
+        setLoadingSlow(false);
+        setFirestoreError(null);
         setProfile(p);
         setProfileReady(true);
-      }),
-      subscribeUserCouples(authUser.uid, setCouples),
-      subscribePersonalExpenses(authUser.uid, setPersonalExpenses),
-      subscribeSharedExpenses(authUser.uid, setSharedExpenses),
-      subscribePersonalBudgets(authUser.uid, setPersonalBudgets),
-      subscribeSharedBudgets(authUser.uid, setSharedBudgets),
-      subscribePersonalGoals(authUser.uid, setPersonalGoals),
-      subscribeSharedGoals(authUser.uid, setSharedGoals),
-      subscribeSettlements(authUser.uid, setSettlements),
+      },
+      (err) => {
+        window.clearTimeout(slowTimer);
+        setLoadingSlow(false);
+        setFirestoreError(formatFirestoreListenerError(err));
+        setProfileReady(true);
+      }
+    );
+
+    return () => {
+      window.clearTimeout(slowTimer);
+      unsub();
+    };
+  }, [authUser, emailVerified, retryNonce]);
+
+  // 2b. Subscribe to Firestore ledger collections only after profile exists
+  const profileUid = profile?.uid ?? null;
+  useEffect(() => {
+    if (!authUser || !emailVerified || !profileUid) return;
+
+    const handleListenerError = (err: Error) => {
+      setFirestoreError((prev) => prev ?? formatFirestoreListenerError(err));
+    };
+
+    const unsubs = [
+      subscribeUserCouples(profileUid, setCouples, handleListenerError),
+      subscribePersonalExpenses(profileUid, setPersonalExpenses, handleListenerError),
+      subscribeSharedExpenses(profileUid, setSharedExpenses, handleListenerError),
+      subscribePersonalBudgets(profileUid, setPersonalBudgets, handleListenerError),
+      subscribeSharedBudgets(profileUid, setSharedBudgets, handleListenerError),
+      subscribePersonalGoals(profileUid, setPersonalGoals, handleListenerError),
+      subscribeSharedGoals(profileUid, setSharedGoals, handleListenerError),
+      subscribeSettlements(profileUid, setSettlements, handleListenerError),
     ];
 
     return () => {
       for (const u of unsubs) u();
     };
-  }, [authUser, emailVerified]);
+  }, [authUser, emailVerified, profileUid, retryNonce]);
 
   const activeCouple = useMemo(
     () => couples.find((c) => c.status === 'active') || null,
@@ -276,6 +365,46 @@ function DuoSpendApp() {
     return calculateCoupleBalance(activeCouple, activeCoupleExpenses, activeCoupleSettlements);
   }, [activeCouple, activeCoupleExpenses, activeCoupleSettlements]);
 
+  // Actionable Firestore connection / rules error screen
+  if (firestoreError) {
+    return (
+      <div className="min-h-screen bg-[#F7EAE8] flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-[#DEE6EE] p-8 shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[#FDF2F2] text-[#C84B4B] flex items-center justify-center">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold text-[#1B2836]">{firestoreError.title}</h1>
+          <p className="text-sm text-[#495E73] leading-relaxed">{firestoreError.message}</p>
+          {firestoreError.detail && (
+            <p className="text-xs font-mono text-[#687D91] bg-[#EFF4F8] rounded-xl px-3.5 py-2.5 break-all">
+              {firestoreError.detail}
+            </p>
+          )}
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setFirestoreError(null);
+                setRetryNonce((n) => n + 1);
+              }}
+              className="flex-1 min-h-[44px] px-5 py-2.5 rounded-xl sage-gradient text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="flex-1 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#EFF4F8] hover:bg-[#E1EAF2] text-[#1B2836] text-sm font-semibold transition-colors"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Loading states
   if (!authReady || (authUser && emailVerified && !profileReady)) {
     return (
@@ -286,6 +415,33 @@ function DuoSpendApp() {
           className="h-14 w-auto object-contain mix-blend-multiply"
         />
         <Loader2 className="w-6 h-6 text-[#5B88B3] animate-spin" />
+        {loadingSlow && authUser && (
+          <div className="max-w-sm bg-white rounded-2xl border border-[#DEE6EE] p-5 shadow-sm text-center space-y-3 mt-2">
+            <p className="text-sm font-semibold text-[#1B2836]">
+              Taking longer than expected to reach Firestore
+            </p>
+            <p className="text-xs text-[#53697E] leading-relaxed">
+              Check that Cloud Firestore is created in your Firebase project, your security rules
+              are published, and your database ID matches.
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="min-h-[40px] px-4 py-2 rounded-xl sage-gradient text-white text-xs font-semibold hover:opacity-95"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#EFF4F8] hover:bg-[#E1EAF2] text-[#1B2836] text-xs font-semibold"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

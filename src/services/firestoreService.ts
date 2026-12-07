@@ -53,6 +53,21 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   }
 }
 
+function reportSnapshotError(
+  error: unknown,
+  operationType: OperationType,
+  path: string,
+  onError?: (err: Error) => void
+): void {
+  try {
+    handleFirestoreError(error, operationType, path);
+  } catch (wrapped) {
+    if (onError) {
+      onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  }
+}
+
 function sanitizeAvatarUrl(avatarUrl: string | null | undefined): string | null {
   if (!avatarUrl) return null;
   const trimmed = avatarUrl.trim().slice(0, 500);
@@ -178,7 +193,8 @@ export async function updateUserProfile(params: {
 
 export function subscribeUserProfile(
   uid: string,
-  onData: (profile: UserProfile | null) => void
+  onData: (profile: UserProfile | null) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}`;
   return onSnapshot(
@@ -191,7 +207,7 @@ export function subscribeUserProfile(
       }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      reportSnapshotError(error, OperationType.GET, path, onError);
     }
   );
 }
@@ -202,7 +218,8 @@ export function subscribeUserProfile(
 
 export function subscribeUserCouples(
   uid: string,
-  onData: (couples: CoupleWorkspace[]) => void
+  onData: (couples: CoupleWorkspace[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'couples';
   const q = query(collection(db, 'couples'), where('partnerUids', 'array-contains', uid));
@@ -216,7 +233,7 @@ export function subscribeUserCouples(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      reportSnapshotError(error, OperationType.LIST, path, onError);
     }
   );
 }
@@ -647,7 +664,8 @@ export async function deleteAccountCascade(params: {
 
 export function subscribePersonalExpenses(
   uid: string,
-  onData: (expenses: ExpenseItem[]) => void
+  onData: (expenses: ExpenseItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'expenses'),
@@ -659,13 +677,14 @@ export function subscribePersonalExpenses(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'expenses(personal)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'expenses(personal)', onError)
   );
 }
 
 export function subscribeSharedExpenses(
   uid: string,
-  onData: (expenses: ExpenseItem[]) => void
+  onData: (expenses: ExpenseItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'expenses'),
@@ -677,14 +696,15 @@ export function subscribeSharedExpenses(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'expenses(shared)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'expenses(shared)', onError)
   );
 }
 
 export function subscribePartnerPersonalExpenses(
   viewerUid: string,
   ownerUid: string,
-  onData: (expenses: ExpenseItem[]) => void
+  onData: (expenses: ExpenseItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'expenses'),
@@ -697,7 +717,7 @@ export function subscribePartnerPersonalExpenses(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'expenses(partner_personal)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'expenses(partner_personal)', onError)
   );
 }
 
@@ -895,7 +915,8 @@ export async function importStagedExpenses(params: {
 
 export function subscribeSettlements(
   uid: string,
-  onData: (settlements: SettlementItem[]) => void
+  onData: (settlements: SettlementItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(collection(db, 'settlements'), where('partnerUids', 'array-contains', uid));
   return onSnapshot(
@@ -903,7 +924,7 @@ export function subscribeSettlements(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SettlementItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'settlements')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'settlements', onError)
   );
 }
 
@@ -949,7 +970,8 @@ export async function deleteSettlement(settlementId: string): Promise<void> {
 
 export function subscribePersonalBudgets(
   uid: string,
-  onData: (budgets: BudgetItem[]) => void
+  onData: (budgets: BudgetItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'budgets'),
@@ -961,13 +983,14 @@ export function subscribePersonalBudgets(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BudgetItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'budgets(personal)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'budgets(personal)', onError)
   );
 }
 
 export function subscribeSharedBudgets(
   uid: string,
-  onData: (budgets: BudgetItem[]) => void
+  onData: (budgets: BudgetItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'budgets'),
@@ -979,14 +1002,15 @@ export function subscribeSharedBudgets(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BudgetItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'budgets(shared)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'budgets(shared)', onError)
   );
 }
 
 export function subscribePartnerPersonalBudgets(
   viewerUid: string,
   ownerUid: string,
-  onData: (budgets: BudgetItem[]) => void
+  onData: (budgets: BudgetItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'budgets'),
@@ -999,7 +1023,7 @@ export function subscribePartnerPersonalBudgets(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BudgetItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'budgets(partner_personal)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'budgets(partner_personal)', onError)
   );
 }
 
@@ -1069,7 +1093,8 @@ export async function deleteBudget(budgetId: string): Promise<void> {
 
 export function subscribePersonalGoals(
   uid: string,
-  onData: (goals: SavingsGoalItem[]) => void
+  onData: (goals: SavingsGoalItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'savingsGoals'),
@@ -1081,13 +1106,14 @@ export function subscribePersonalGoals(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavingsGoalItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'savingsGoals(personal)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'savingsGoals(personal)', onError)
   );
 }
 
 export function subscribeSharedGoals(
   uid: string,
-  onData: (goals: SavingsGoalItem[]) => void
+  onData: (goals: SavingsGoalItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'savingsGoals'),
@@ -1099,14 +1125,15 @@ export function subscribeSharedGoals(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavingsGoalItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'savingsGoals(shared)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'savingsGoals(shared)', onError)
   );
 }
 
 export function subscribePartnerPersonalGoals(
   viewerUid: string,
   ownerUid: string,
-  onData: (goals: SavingsGoalItem[]) => void
+  onData: (goals: SavingsGoalItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'savingsGoals'),
@@ -1119,7 +1146,7 @@ export function subscribePartnerPersonalGoals(
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavingsGoalItem, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'savingsGoals(partner_personal)')
+    (error) => reportSnapshotError(error, OperationType.LIST, 'savingsGoals(partner_personal)', onError)
   );
 }
 

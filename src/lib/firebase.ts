@@ -1,6 +1,12 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 
 export let app: FirebaseApp;
 export let db: Firestore;
@@ -98,7 +104,15 @@ export async function initFirebase(): Promise<void> {
       messagingSenderId,
       appId,
     });
-    db = getFirestore(app, firestoreDatabaseId);
+    try {
+      db = initializeFirestore(
+        app,
+        { experimentalAutoDetectLongPolling: true },
+        firestoreDatabaseId
+      );
+    } catch {
+      db = getFirestore(app, firestoreDatabaseId);
+    }
     auth = getAuth(app);
 
     void testConnection();
